@@ -14,7 +14,8 @@ A free, Siri-style assistant that gives you control of your phone and a new way 
   - Voice works offline when the phone has an offline speech pack; typing always works
   - **Nicknames**: `macha is saved as Karthik`, then `call macha`. Family words already work (`call dad` finds "Appa")
   - **Lists and follow-ups**: `send mom the grocery list` and Prism asks "What's on the grocery list?"; the next thing you say is the message
-  - **WhatsApp**: `... on WhatsApp`, or make it the default in Settings > Hands-free. Prism opens the chat and presses Send itself (accessibility switch, unlocked phone); WhatsApp holds the message until you are back online. A normal text with no signal is kept and sent when signal returns
+  - **Music, Bluetooth, switches**: `play Blinding Lights on Spotify`, `connect to my headphones`, `bluetooth on`, `wifi off`, `volume up`, `mute`
+  - **WhatsApp** is the default for messages (say `by SMS` for a normal text, or change it in Settings > Hands-free). Prism opens the chat and presses Send itself (accessibility switch, unlocked phone); WhatsApp holds the message until you are back online. A normal text with no signal is kept and sent when signal returns
   - **"Hey Prism" in your pocket** (Settings > Hands-free, off by default): an offline wake word that listens with the screen off, then answers out loud and asks yes or no before sending. Costs battery; the first build downloads its 40 MB model
   - **Unlock by itself** (off by default): with your PIN saved (encrypted, on the phone only) Prism wakes the phone, unlocks, finishes the request and locks again. Anyone who can say the wake word near the phone can then make it act, so it is your call
   - Anything else (questions, the screen, the web) still needs a connection, and Prism says so

@@ -113,6 +113,10 @@ class OfflineRunner(private val graph: AppGraph) {
                 tool("set_alarm", buildJsonObject { put("hour", hour); put("minute", cmd.minute) })
             }
             is OfflineCommand.Media -> tool("media_control", buildJsonObject { put("action", cmd.action) })
+            is OfflineCommand.Play -> tool("play_music", buildJsonObject { put("query", cmd.query); cmd.app?.let { put("app", it) } })
+            is OfflineCommand.Volume -> tool("set_volume", buildJsonObject { cmd.level?.let { put("level", it) }; cmd.delta?.let { put("delta", it) } })
+            is OfflineCommand.Toggle -> tool(cmd.tool, buildJsonObject { put("on", cmd.on) })
+            is OfflineCommand.ConnectBluetooth -> connectBluetooth(cmd.device)
         }
     }
 
@@ -245,6 +249,17 @@ class OfflineRunner(private val graph: AppGraph) {
                 Outcome.Handled("There's no signal right now. I'll send it to ${person.name} as soon as there is.", "Text waiting for signal")
             }
             else -> Outcome.Handled(result.error ?: "The text wasn't sent.", if (result.noPermission) "Needs SMS permission" else "Text not sent")
+        }
+    }
+
+    // ------------------------------------------------------------------ bluetooth
+
+    private suspend fun connectBluetooth(spoken: String): Outcome {
+        val settings = graph.prefs.current()
+        return when (val r = BluetoothLink.connect(app, spoken, mayUnlock = settings.autoUnlock)) {
+            is BluetoothLink.Result.Done -> Outcome.Handled(r.message, r.message.trimEnd('.'))
+            is BluetoothLink.Result.Failed -> Outcome.Handled(r.message, "Bluetooth not connected")
+            is BluetoothLink.Result.Choose -> ask("I know ${listed(r.names)}. Which one?", "${r.names.size} devices") { said, _ -> connectBluetooth(said) }
         }
     }
 

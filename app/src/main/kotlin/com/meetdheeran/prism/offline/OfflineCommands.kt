@@ -47,6 +47,14 @@ sealed interface OfflineCommand {
     data class Alarm(val hour: Int, val minute: Int, val pm: Boolean?) : OfflineCommand
     /** play, pause, next, previous. */
     data class Media(val action: String) : OfflineCommand
+    /** "play despacito on spotify": [app] is null when none was named. */
+    data class Play(val query: String, val app: String?) : OfflineCommand
+    /** [tool] is the phone tool that owns the switch: bluetooth, wifi, mobile_data, airplane_mode, do_not_disturb, dark_mode, location, battery_saver. */
+    data class Toggle(val tool: String, val label: String, val on: Boolean) : OfflineCommand
+    /** "connect to my headphones" / "connect to JBL Flip". [device] is empty for "connect bluetooth". */
+    data class ConnectBluetooth(val device: String) : OfflineCommand
+    /** Media volume: an absolute [level] 0-100, or a [delta] in percent. */
+    data class Volume(val level: Int?, val delta: Int?) : OfflineCommand
 }
 
 object OfflineCommands {
@@ -54,13 +62,14 @@ object OfflineCommands {
 
     /** The examples shown when Prism is offline and did not understand. */
     const val HELP = "call dad · call dad on speaker · put it on speaker · hang up · " +
-        "text Rahul saying I'm on my way · send mom the grocery list · macha is saved as Karthik · open Spotify · set a timer for 5 minutes · " +
-        "set an alarm for 7 am · flashlight on · pause the music"
+        "text Rahul saying I'm on my way · send mom the grocery list · macha is saved as Karthik · open Spotify · play a song · " +
+        "connect to my headphones · bluetooth on · volume up · set a timer for 5 minutes · set an alarm for 7 am · flashlight on · pause the music"
 
     fun parse(raw: String): OfflineCommand? {
         val t = clean(raw)
         if (t.isEmpty() || t.length > 300) return null
-        return speaker(t) ?: callControl(t) ?: nicknames(t) ?: text(t) ?: call(t) ?: flashlight(t) ?: timer(t) ?: alarm(t) ?: media(t) ?: openApp(t)
+        return speaker(t) ?: callControl(t) ?: nicknames(t) ?: text(t) ?: call(t) ?: flashlight(t) ?: toggle(t) ?: bluetooth(t) ?: volume(t)
+            ?: timer(t) ?: alarm(t) ?: media(t) ?: play(t) ?: openApp(t)
             ?: bareNickname(t)
     }
 
@@ -397,6 +406,75 @@ object OfflineCommands {
 
     private fun media(t: String): OfflineCommand? =
         MEDIA_FORMS.firstOrNull { it.first.matches(t) }?.let { OfflineCommand.Media(it.second) }
+
+    private val PLAY = Regex("^(?:play|put on|listen to)\\s+(.+?)(?:\\s+(?:on|in|with|using|from)\\s+(spotify|youtube music|youtube|yt music|echo|gaana|jiosaavn|saavn|wynk|apple music|amazon music))?$", I)
+
+    private fun play(t: String): OfflineCommand? {
+        val m = PLAY.matchEntire(t) ?: return null
+        val query = Regex("^(?:the\\s+song\\s+|the\\s+album\\s+|some\\s+|a\\s+song\\s+(?:called\\s+)?|songs\\s+(?:by|from)\\s+)", I).replaceFirst(m.groupValues[1].trim(), "").trim()
+        if (query.isEmpty() || query.split(' ').size > 10) return null
+        // "play a game with me", "play it again": requests for the model, not the music app.
+        if (Regex("^(?:a game|games?|with|it|that|this|along|the role|chess|a (?:quiz|trick))\\b", I).containsMatchIn(query)) return null
+        return OfflineCommand.Play(query, m.groupValues[2].lowercase().ifEmpty { null })
+    }
+
+    private val SWITCHES = listOf(
+        Triple(Regex("blue\\s?tooth", I), "bluetooth", "Bluetooth"),
+        Triple(Regex("wi-?\\s?fi", I), "wifi", "Wi-Fi"),
+        Triple(Regex("(?:mobile |cellular )?data|internet", I), "mobile_data", "Mobile data"),
+        Triple(Regex("(?:air\\s?plane|flight)(?: mode)?", I), "airplane_mode", "Airplane mode"),
+        Triple(Regex("do not disturb|dnd|silent mode", I), "do_not_disturb", "Do Not Disturb"),
+        Triple(Regex("dark (?:mode|theme)|night mode", I), "dark_mode", "Dark theme"),
+        Triple(Regex("location|gps", I), "location", "Location"),
+        Triple(Regex("battery saver|power sav(?:er|ing)(?: mode)?", I), "battery_saver", "Battery saver"),
+    )
+    private val SWITCH_FORMS = listOf(
+        Regex("^(?:turn|switch|put)\\s+(on|off)\\s+(?:the\\s+|my\\s+)?(.+)$", I) to (1 to 2),
+        Regex("^(?:turn|switch|put)\\s+(?:the\\s+|my\\s+)?(.+?)\\s+(on|off)$", I) to (2 to 1),
+        Regex("^(enable|disable)\\s+(?:the\\s+|my\\s+)?(.+)$", I) to (1 to 2),
+        Regex("^(.+?)\\s+(on|off)$", I) to (2 to 1),
+    )
+
+    private fun toggle(t: String): OfflineCommand? {
+        for ((form, groups) in SWITCH_FORMS) {
+            val m = form.matchEntire(t) ?: continue
+            val word = m.groupValues[groups.first].lowercase()
+            val what = m.groupValues[groups.second].trim()
+            val hit = SWITCHES.firstOrNull { it.first.matches(what) } ?: continue
+            return OfflineCommand.Toggle(hit.second, hit.third, word == "on" || word == "enable")
+        }
+        return null
+    }
+
+    private val CONNECT = Regex("^(?:connect|pair)(?:\\s+(?:to|with|up))?\\s+(?:my\\s+|the\\s+)?(.+)$", I)
+
+    private fun bluetooth(t: String): OfflineCommand? {
+        val what = CONNECT.matchEntire(t)?.groupValues?.get(1)?.trim() ?: return null
+        // "connect to the wifi" / "connect me to support" are not Bluetooth devices.
+        if (Regex("^(?:wi-?\\s?fi|the internet|internet|vpn|hotspot|me\\b|us\\b)", I).containsMatchIn(what) || what.split(' ').size > 5) return null
+        val device = Regex("^(?:blue\\s?tooth)$|^(?:blue\\s?tooth\\s+)", I).replace(what, "").trim()
+        return OfflineCommand.ConnectBluetooth(device)
+    }
+
+    private val VOLUME_SET = Regex("^(?:set|turn|put|make)\\s+(?:the\\s+)?volume\\s+(?:to|at)\\s+(\\d{1,3})(?:\\s*(?:%|percent))?$|^volume\\s+(?:to\\s+)?(\\d{1,3})(?:\\s*(?:%|percent))?$", I)
+    private val VOLUME_UP = Regex("^(?:(?:turn|put)\\s+)?(?:the\\s+)?volume\\s+up$|^(?:turn|put)\\s+(?:it|the volume|the music)\\s+up$|^turn\\s+up\\s+(?:the\\s+)?(?:volume|music)$|^(?:louder|increase (?:the )?volume|raise (?:the )?volume)$", I)
+    private val VOLUME_DOWN = Regex("^(?:(?:turn|put)\\s+)?(?:the\\s+)?volume\\s+down$|^(?:turn|put)\\s+(?:it|the volume|the music)\\s+down$|^turn\\s+down\\s+(?:the\\s+)?(?:volume|music)$|^(?:quieter|softer|lower (?:the )?volume|reduce (?:the )?volume|decrease (?:the )?volume)$", I)
+    private val VOLUME_MUTE = Regex("^(?:mute|mute (?:the )?(?:volume|music|sound|phone)|volume (?:off|zero))$", I)
+    private val VOLUME_MAX = Regex("^(?:(?:full|max|maximum) volume|volume (?:full|max|maximum)|(?:turn|put) (?:the )?volume (?:all the way|to (?:the )?max(?:imum)?|full))$", I)
+
+    private fun volume(t: String): OfflineCommand? {
+        VOLUME_SET.matchEntire(t)?.let { m ->
+            val level = (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull() ?: return null
+            return if (level in 0..100) OfflineCommand.Volume(level, null) else null
+        }
+        return when {
+            VOLUME_UP.matches(t) -> OfflineCommand.Volume(null, 15)
+            VOLUME_DOWN.matches(t) -> OfflineCommand.Volume(null, -15)
+            VOLUME_MUTE.matches(t) -> OfflineCommand.Volume(0, null)
+            VOLUME_MAX.matches(t) -> OfflineCommand.Volume(100, null)
+            else -> null
+        }
+    }
 
     private val OPEN = Regex("^(?:open|launch|start|go to)\\s+(?:up\\s+)?(?:the\\s+|my\\s+)?(.+?)(?:\\s+app(?:lication)?)?$", I)
 

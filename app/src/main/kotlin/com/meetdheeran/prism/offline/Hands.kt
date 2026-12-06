@@ -1,6 +1,11 @@
 package com.meetdheeran.prism.offline
 
+import android.Manifest
 import android.app.KeyguardManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import com.meetdheeran.prism.actions.granted
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -154,6 +159,82 @@ internal object Unlocker {
             }
         }?.let { service.press(it) }
         return true
+    }
+}
+
+/**
+ * "Connect to my headphones". Android does not let an ordinary app connect a Bluetooth device,
+ * so Prism switches Bluetooth on (most headphones then connect by themselves) and, if they do
+ * not, opens the Bluetooth page and taps the device in the paired list.
+ */
+internal object BluetoothLink {
+    sealed interface Result {
+        data class Done(val message: String) : Result
+        data class Failed(val message: String) : Result
+        /** Several paired devices fit; ask which. */
+        data class Choose(val names: List<String>) : Result
+    }
+
+    private val GENERIC = Regex("^(?:(?:head|ear)\\s?(?:phones?|buds?|set)|buds|airpods|speakers?|audio|device|it)?$", RegexOption.IGNORE_CASE)
+
+    @Suppress("DEPRECATION", "MissingPermission")
+    suspend fun connect(ctx: Context, spoken: String, mayUnlock: Boolean): Result {
+        if (!ctx.granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            return Result.Failed("I need the Bluetooth permission for that. Turn it on in Prism > Permissions.")
+        }
+        val adapter = BluetoothAdapter.getDefaultAdapter() ?: return Result.Failed("This phone has no Bluetooth.")
+        if (!adapter.isEnabled) {
+            val on = runCatching { adapter.enable() }.getOrDefault(false) ||
+                (ShizukuBridge.isReady() && ShizukuBridge.exec("svc bluetooth enable").isSuccess)
+            if (!on) return Result.Failed("I couldn't switch Bluetooth on. Turn it on once and ask again.")
+            repeat(20) { if (!adapter.isEnabled) delay(250) }
+        }
+        val paired = runCatching { adapter.bondedDevices.orEmpty().toList() }.getOrDefault(emptyList())
+        if (paired.isEmpty()) return Result.Failed("Bluetooth is on, but no device is paired with this phone yet. Pair it once in Settings.")
+
+        fun label(d: BluetoothDevice) = runCatching { d.alias ?: d.name }.getOrNull().orEmpty()
+        val wanted: List<BluetoothDevice> = if (GENERIC.matches(spoken.trim())) {
+            // "my headphones": the paired audio devices; with only one there is nothing to ask.
+            paired.filter { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO }.ifEmpty { paired }
+        } else {
+            val names = paired.map { label(it) }
+            ContactMatcher.best(spoken, names).map { paired[it] }
+        }
+        if (wanted.isEmpty()) return Result.Failed("No paired device is called \"$spoken\". I know ${paired.map { label(it) }.filter { it.isNotBlank() }.joinToString(", ")}.")
+
+        // Give a device that was just switched on a moment to connect by itself.
+        repeat(12) {
+            if (PhoneCalls.headsetConnected(ctx)) return Result.Done("Bluetooth is on and your audio device is connected.")
+            delay(500)
+        }
+        if (wanted.size > 1) return Result.Choose(wanted.map { label(it) }.filter { it.isNotBlank() }.take(5))
+        val name = label(wanted[0])
+
+        val service = AgentAccessibilityService.instance
+            ?: return Result.Failed("Bluetooth is on, but $name didn't connect by itself. To tap it for you I need Prism turned on in Settings > Accessibility.")
+        val state = Unlocker.ensure(ctx, mayUnlock)
+        if (state == Unlocker.State.LOCKED) return Result.Failed("Bluetooth is on, but $name didn't connect by itself and the phone is locked, so I can't tap it.")
+        try {
+            runCatching { service.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)) }
+                .onFailure { return Result.Failed("I couldn't open the Bluetooth page.") }
+            var row: AccessibilityNodeInfo? = null
+            for (attempt in 0 until 24) {
+                delay(250)
+                row = service.roots().firstNotNullOfOrNull { root -> root.walk { n -> n.isVisibleToUser && n.text?.toString().equals(name, ignoreCase = true) } }
+                if (row != null) break
+            }
+            if (row == null || !service.press(row)) {
+                return Result.Failed("I opened the Bluetooth page but couldn't find $name in the list. Make sure it is switched on.")
+            }
+            repeat(20) {
+                if (PhoneCalls.headsetConnected(ctx)) { service.home(); return Result.Done("Connected to $name.") }
+                delay(500)
+            }
+            service.home()
+            return Result.Failed("I tapped $name but it hasn't connected. Is it switched on and nearby?")
+        } finally {
+            if (state == Unlocker.State.UNLOCKED_BY_US) { delay(400); Unlocker.relock() }
+        }
     }
 }
 

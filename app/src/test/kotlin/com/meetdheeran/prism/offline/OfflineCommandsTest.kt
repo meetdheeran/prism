@@ -111,7 +111,7 @@ class OfflineCommandsTest {
     @Test fun `questions are left for the model`() {
         listOf(
             "what's the weather tomorrow", "who is the prime minister", "summarise this page", "remind me to call dad at 5",
-            "how do I text someone on whatsapp", "play despacito", "",
+            "how do I text someone on whatsapp", "play a game with me", "",
         ).forEach { assertNull(it, parse(it)) }
     }
 
@@ -174,5 +174,34 @@ class OfflineCommandsTest {
         assertNull(OfflineCommands.yesNo("apples and milk"))
         assertTrue(OfflineCommands.isCancel("never mind"))
         assertTrue(!OfflineCommands.isCancel("apples milk and bread"))
+    }
+
+    @Test fun `music, switches, bluetooth and volume`() {
+        assertEquals(OfflineCommand.Play("despacito", null), parse("play despacito"))
+        assertEquals(OfflineCommand.Play("Blinding Lights", "spotify"), parse("Hey Prism, play Blinding Lights on Spotify"))
+        assertEquals(OfflineCommand.Play("AR Rahman", null), parse("play songs by AR Rahman"))
+        assertEquals(OfflineCommand.Media("play"), parse("play music"))
+        assertEquals(OfflineCommand.Media("next"), parse("play the next song"))
+
+        assertEquals(OfflineCommand.Toggle("bluetooth", "Bluetooth", true), parse("turn on bluetooth"))
+        assertEquals(OfflineCommand.Toggle("bluetooth", "Bluetooth", false), parse("bluetooth off"))
+        assertEquals(OfflineCommand.Toggle("wifi", "Wi-Fi", true), parse("switch the wifi on"))
+        assertEquals(OfflineCommand.Toggle("wifi", "Wi-Fi", false), parse("turn off Wi-Fi"))
+        assertEquals(OfflineCommand.Toggle("mobile_data", "Mobile data", true), parse("turn on mobile data"))
+        assertEquals(OfflineCommand.Toggle("do_not_disturb", "Do Not Disturb", true), parse("enable do not disturb"))
+        assertEquals(OfflineCommand.Flashlight(true), parse("turn on the torch"))
+        assertNull(parse("turn on the charm"))
+
+        assertEquals(OfflineCommand.ConnectBluetooth("headphones"), parse("connect to my headphones"))
+        assertEquals(OfflineCommand.ConnectBluetooth(""), parse("connect to bluetooth"))
+        assertEquals(OfflineCommand.ConnectBluetooth("JBL Flip"), parse("connect to JBL Flip"))
+        assertEquals(OfflineCommand.ConnectBluetooth("earbuds"), parse("connect bluetooth earbuds"))
+        assertNull(parse("connect to the wifi"))
+
+        assertEquals(OfflineCommand.Volume(null, 15), parse("volume up"))
+        assertEquals(OfflineCommand.Volume(null, -15), parse("turn the volume down"))
+        assertEquals(OfflineCommand.Volume(50, null), parse("set the volume to 50 percent"))
+        assertEquals(OfflineCommand.Volume(0, null), parse("mute"))
+        assertEquals(OfflineCommand.Volume(100, null), parse("full volume"))
     }
 }

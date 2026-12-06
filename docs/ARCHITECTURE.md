@@ -127,6 +127,9 @@ usual `ToolDone` / `Text` / `Done` events. The island's hold-to-ask uses `engine
   - `Unlocker`: wakes the phone and enters the PIN from `SecureStore` (Shizuku `input`, else the
     lock screen's own keys via accessibility), and re-locks afterwards. `Settings.autoUnlock`.
   - `Outbox`: SMS that failed for lack of signal, retried every minute for a day.
+  - `BluetoothLink`: switches Bluetooth on, waits for the device to connect by itself, else
+    taps it in the paired list on the Bluetooth settings page.
+- Messages default to WhatsApp (`Settings.preferWhatsApp`, on by default).
 
 ## Wake word (`wake`)
 

@@ -153,7 +153,7 @@ data class Settings(
     /** "nick<TAB>contact name" per line: what the user calls people versus how they are saved. */
     val nicknames: String = "",
     /** Messages go through WhatsApp unless the user says "by SMS". */
-    val preferWhatsApp: Boolean = false,
+    val preferWhatsApp: Boolean = true,
     /** Prism may wake and unlock the phone (with the PIN in SecureStore) to finish a task, then lock it again. */
     val autoUnlock: Boolean = false,
     /** Always listen for "hey <name>", screen off included. */
@@ -284,7 +284,7 @@ class Prefs(private val ctx: Context) {
         agentConsent = this[K.agentConsent] ?: false,
         confirmTexts = this[K.confirmTexts] ?: true,
         nicknames = this[K.nicknames] ?: "",
-        preferWhatsApp = this[K.preferWhatsApp] ?: false,
+        preferWhatsApp = this[K.preferWhatsApp] ?: true,
         autoUnlock = this[K.autoUnlock] ?: false,
         wakeWord = this[K.wakeWord] ?: false,
     )
