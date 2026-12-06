@@ -8,7 +8,13 @@ import com.meetdheeran.prism.core.Settings
 import com.meetdheeran.prism.core.WebSearchMode
 import com.meetdheeran.prism.data.MessageEntity
 import com.meetdheeran.prism.island.MediaWatcher
+import com.meetdheeran.prism.core.Brain
+import com.meetdheeran.prism.local.LocalBrain
+import com.meetdheeran.prism.local.LocalLlm
+import com.meetdheeran.prism.local.LocalModel
+import com.meetdheeran.prism.offline.Confirm
 import com.meetdheeran.prism.offline.Net
+import com.meetdheeran.prism.offline.OfflineCommand
 import com.meetdheeran.prism.offline.OfflineCommands
 import com.meetdheeran.prism.offline.OfflineRunner
 import kotlinx.coroutines.CancellationException
@@ -155,8 +161,51 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
      */
     suspend fun offlineQuick(text: String): OfflineRunner.Outcome.Handled? = withContext(Dispatchers.IO) {
         offline.followUp(text, confirm = null)?.let { return@withContext it as? OfflineRunner.Outcome.Handled }
-        val cmd = OfflineCommands.parse(text) ?: return@withContext null
-        offline.run(cmd, canPass = isConfigured() && Net.isOnline(graph.app), confirm = null) as? OfflineRunner.Outcome.Handled
+        val settings = graph.prefs.current()
+        val cloud = settings.brain != Brain.PHONE && isConfigured() && Net.isOnline(graph.app)
+        OfflineCommands.parse(text)?.let { cmd ->
+            (offline.run(cmd, canPass = cloud, confirm = null) as? OfflineRunner.Outcome.Handled)?.let { return@withContext it }
+        }
+        if (cloud || settings.brain == Brain.CLOUD) null else onDevice(text, settings, online = Net.isOnline(graph.app), confirm = null)
+    }
+
+    /**
+     * Asks the on-device model what [said] means and carries it out. Always answers: with what
+     * was done, or with the honest reason nothing was (no model downloaded, not a phone command).
+     *
+     * @param confirm null where there is no way to ask (the island); a call or text the model
+     *   worked out is then only suggested, never carried out.
+     */
+    private suspend fun onDevice(said: String, settings: Settings, online: Boolean, confirm: Confirm?): OfflineRunner.Outcome.Handled {
+        val model = LocalModel.from(settings.localModel)
+            ?: return OfflineRunner.Outcome.Handled("No on-device model is chosen yet. Download one in Settings > On-device model.", "No on-device model")
+        val answer = when (val result = graph.localLlm.complete(model, LocalBrain.prompt(said))) {
+            is LocalLlm.Result.Unavailable -> return OfflineRunner.Outcome.Handled(result.why, "On-device model unavailable")
+            is LocalLlm.Result.Said -> result.text
+        }
+        val reading = LocalBrain.read(answer) ?: return OfflineRunner.Outcome.Handled(
+            if (settings.brain == Brain.PHONE) {
+                "That isn't something I can do on the phone by myself. I'm set to Phone only, so I didn't send it anywhere. " +
+                    "For questions, switch to Cloud or Auto in Settings > On-device model."
+            } else if (online) {
+                "That isn't something I can do on the phone, and the cloud model isn't set up. Add a key in Settings > API keys."
+            } else {
+                "You're offline, and that isn't something I can do on the phone. Without internet I can still do these: ${OfflineCommands.HELP}"
+            },
+            "Not a phone command",
+        )
+        if (LocalBrain.needsConfirmation(reading.command)) {
+            if (confirm == null) {
+                return OfflineRunner.Outcome.Handled("I think you mean \"${reading.phrase}\". Say exactly that and I'll do it.", "Understood: ${reading.phrase}")
+            }
+            // A text is shown before sending anyway when that setting is on; don't ask twice.
+            val askedLater = reading.command is OfflineCommand.Text && settings.confirmTexts
+            if (!askedLater && !confirm("I understood \"${reading.phrase}\". Go ahead?")) {
+                return OfflineRunner.Outcome.Handled("Okay, I didn't.", "Cancelled")
+            }
+        }
+        return offline.run(reading.command, canPass = false, confirm) as? OfflineRunner.Outcome.Handled
+            ?: OfflineRunner.Outcome.Handled("I understood \"${reading.phrase}\" but couldn't do it.", "Couldn't do it")
     }
 
     /** Carries on retrying texts that are waiting for mobile signal (called when the app starts). */
@@ -306,11 +355,17 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
             }
         }
         // First: is this the answer to something Prism just asked ("What's on the grocery list?")
+        val cloud = modelReachable && online && settings.brain != Brain.PHONE
         val outcome = offline.followUp(said, confirm) ?: OfflineCommands.parse(said)?.let { cmd ->
             emit(EngineEvent.Thinking)
-            offline.run(cmd, canPass = modelReachable && online, confirm)
+            offline.run(cmd, canPass = cloud, confirm)
         }
-        val handled = outcome as? OfflineRunner.Outcome.Handled
+        var handled = outcome as? OfflineRunner.Outcome.Handled
+        if (handled == null && !cloud && settings.brain != Brain.CLOUD) {
+            // The instant rules didn't recognise it and the cloud is off or out of reach: the phone's own model reads it.
+            emit(EngineEvent.Thinking)
+            handled = onDevice(said, settings, online, confirm)
+        }
         if (handled == null) {
             // Not a command (or one about someone the phone doesn't know): the model's job, if it can be reached.
             if (online) return false

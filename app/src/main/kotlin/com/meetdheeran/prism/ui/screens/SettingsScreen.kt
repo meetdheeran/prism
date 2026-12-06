@@ -230,6 +230,8 @@ fun SettingsScreen(nav: NavController) {
             SettingRow("Phone and SMS permissions", subtitle = "Needed for Prism to call and text by itself", chevron = true) { nav.navigate(Routes.PERMISSIONS) }
         }
 
+        LocalModelGroup(backdrop, settings) { block -> update(block) }
+
         val wakeState by com.meetdheeran.prism.wake.WakeWordService.state.collectAsState()
         var hasPin by remember { mutableStateOf(SecureStore.has(ctx, SecureStore.KEY_UNLOCK_PIN)) }
         GlassGroup(

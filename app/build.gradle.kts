@@ -31,6 +31,9 @@ android {
         versionCode = 3
         versionName = "3.0.0"
         vectorDrawables.useSupportLibrary = true
+        // The app targets one phone (OnePlus 7, arm64). The on-device model engine ships 25-30 MB per
+        // architecture, so the others are left out of the APK.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -101,6 +104,9 @@ dependencies {
     // Offline "Hey Prism" wake word (wake/WakeWordService). JNA is Vosk's own native bridge.
     implementation("com.alphacephei:vosk-android:0.3.47@aar")
     implementation("net.java.dev.jna:jna:5.13.0@aar")
+
+    // On-device model (local/LocalLlm). A Java library, so it does not care about the pinned Kotlin version.
+    implementation("com.google.mediapipe:tasks-genai:0.10.35")
 }
 
 // The wake word needs Vosk's small English model (about 40 MB) inside the APK. It is too big for

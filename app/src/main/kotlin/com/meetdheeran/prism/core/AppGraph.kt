@@ -10,6 +10,7 @@ import com.meetdheeran.prism.assistant.SpeechOutput
 import com.meetdheeran.prism.data.HistoryRepository
 import com.meetdheeran.prism.data.MemoryRepository
 import com.meetdheeran.prism.data.PrismDatabase
+import com.meetdheeran.prism.local.LocalLlm
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +30,7 @@ class AppGraph private constructor(val app: Context) {
     val assistant: Assistant by lazy { AssistantEngine(this) }
     val engine: AssistantEngine get() = assistant as AssistantEngine
     val speechOutput by lazy { SpeechOutput(app) }
+    val localLlm by lazy { LocalLlm(app, scope) }
 
     companion object {
         @Volatile private var instance: AppGraph? = null

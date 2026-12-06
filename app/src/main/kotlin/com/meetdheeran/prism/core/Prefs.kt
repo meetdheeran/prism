@@ -27,6 +27,17 @@ enum class Provider(val id: String, val label: String) {
     }
 }
 
+/** Who works out what a sentence means when the instant rules do not recognise it. */
+enum class Brain(val id: String, val label: String, val note: String) {
+    CLOUD("cloud", "Cloud", "Everything the instant rules miss goes to your cloud provider"),
+    AUTO("auto", "Auto", "Cloud when it can be reached, the on-device model when it cannot"),
+    PHONE("phone", "Phone only", "Nothing leaves the phone. Commands only; questions are not answered");
+
+    companion object {
+        fun from(id: String?): Brain = entries.firstOrNull { it.id == id } ?: CLOUD
+    }
+}
+
 /** Where the control-center swipe handle lives. Not chosen by the user yet; default right edge. */
 enum class GestureEdge(val id: String, val label: String) {
     RIGHT("right", "Right edge"),
@@ -158,6 +169,10 @@ data class Settings(
     val autoUnlock: Boolean = false,
     /** Always listen for "hey <name>", screen off included. */
     val wakeWord: Boolean = false,
+    /** Cloud, on-device model, or whichever is reachable. */
+    val brain: Brain = Brain.CLOUD,
+    /** Id of the downloaded on-device model to use; see local.LocalModel. */
+    val localModel: String = "",
 )
 
 class Prefs(private val ctx: Context) {
@@ -223,6 +238,8 @@ class Prefs(private val ctx: Context) {
         val preferWhatsApp = booleanPreferencesKey("prefer_whatsapp")
         val autoUnlock = booleanPreferencesKey("auto_unlock")
         val wakeWord = booleanPreferencesKey("wake_word")
+        val brain = stringPreferencesKey("brain")
+        val localModel = stringPreferencesKey("local_model")
     }
 
     private fun Preferences.toSettings() = Settings(
@@ -287,6 +304,8 @@ class Prefs(private val ctx: Context) {
         preferWhatsApp = this[K.preferWhatsApp] ?: true,
         autoUnlock = this[K.autoUnlock] ?: false,
         wakeWord = this[K.wakeWord] ?: false,
+        brain = Brain.from(this[K.brain]),
+        localModel = this[K.localModel] ?: "",
     )
 
     val settings: Flow<Settings> = ctx.dataStore.data.map { it.toSettings() }
@@ -357,6 +376,8 @@ class Prefs(private val ctx: Context) {
             p[K.preferWhatsApp] = s.preferWhatsApp
             p[K.autoUnlock] = s.autoUnlock
             p[K.wakeWord] = s.wakeWord
+            p[K.brain] = s.brain.id
+            p[K.localModel] = s.localModel
         }
     }
 }

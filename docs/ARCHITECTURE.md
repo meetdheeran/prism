@@ -30,6 +30,7 @@ Read `docs/research/*.md` before touching a provider, Shizuku, or the assistant 
 | `core` | DI, prefs, secrets | `AppGraph`, `Prefs`/`Settings`, `SecureStore`, enums `Provider`, `GestureEdge`, `VoiceInputMode`, `WebSearchMode` |
 | `data` | Room | `ConversationEntity`, `MessageEntity`, `MemoryEntity`, DAOs, `HistoryRepository`, `MemoryRepository` |
 | `ai` | provider-neutral contracts + providers + engine | `AiProvider`, `ChatRequest/ChatMessage/AiEvent`, `ToolSpec/ToolHandler/ToolRegistry/Schema`, `GeminiProvider`, `GroqProvider`, `AssistantEngine`, `Prompts` |
+| `local` | on-device model | `LocalModel` (the three downloadable models), `ModelStore` (system DownloadManager), `LocalLlm` (MediaPipe LLM Inference, CPU), `LocalBrain` (rewrites a sentence into one `OfflineCommands` understands; never invents an action). Chosen by `Settings.brain` (`Brain.CLOUD/AUTO/PHONE`) |
 | `actions` | phone actions as tools | `AppIndex`, `PhoneTools` (open_app, set_alarm, set_timer, create_calendar_event, list_calendar_events, dial, send_sms_draft, navigate, web_search_open, play_music, media_control, set_volume, flashlight, dnd, brightness, open_settings, remember, forget, search_web (provider), read_screen) |
 | `shizuku` | privileged shell via Shizuku | `ShizukuBridge` (state flow, permission, `exec`), `ShellService` (UserService, AIDL `IShellService`), `ShellCommands` (typed helpers) |
 | `control` | control center overlay | `ControlCenterService` (foreground), `EdgeHandle`, `ControlPanel` (Compose), `Tiles` (state readers + togglers), `TileSpec` |
