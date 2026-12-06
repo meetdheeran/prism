@@ -1,4 +1,7 @@
+import java.net.URI
 import java.util.Properties
+import java.util.UUID
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -112,14 +115,14 @@ val fetchWakeModel by tasks.registering {
     doLast {
         try {
             zip.parentFile.mkdirs()
-            java.net.URI(url).toURL().openStream().use { input -> zip.outputStream().use { input.copyTo(it) } }
+            URI(url).toURL().openStream().use { input -> zip.outputStream().use { input.copyTo(it) } }
         } catch (e: Exception) {
             logger.warn("Wake-word model not downloaded (${e.message}). \"Hey Prism\" will say the model is missing; build again with internet to include it.")
             return@doLast
         }
         val target = wakeModelDir.asFile
         // The zip has one top folder (vosk-model-small-en-us-0.15/); the app wants its contents.
-        java.util.zip.ZipFile(zip).use { z ->
+        ZipFile(zip).use { z ->
             for (entry in z.entries()) {
                 val relative = entry.name.substringAfter('/', "")
                 if (relative.isEmpty() || entry.isDirectory) continue
@@ -130,7 +133,7 @@ val fetchWakeModel by tasks.registering {
             }
         }
         // Vosk copies the model out of the APK when this id changes.
-        marker.writeText(java.util.UUID.randomUUID().toString())
+        marker.writeText(UUID.randomUUID().toString())
     }
 }
 tasks.named("preBuild") { dependsOn(fetchWakeModel) }
