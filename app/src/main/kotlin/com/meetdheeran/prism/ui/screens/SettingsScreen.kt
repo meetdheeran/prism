@@ -224,6 +224,12 @@ fun SettingsScreen(nav: NavController) {
             }
         }
 
+        GlassGroup(backdrop, "Without internet", footer = "These work with no connection and no key: call dad · call dad on speaker · put it on speaker · hang up · text Rahul saying I'm on my way · open an app · timers · alarms · flashlight · pause / next. Calls and texts need the Phone and SMS switches in Permissions.") {
+            SwitchRow("Ask before sending a text", "Show the message and wait for your tap. Off, Prism sends it as soon as you say it", settings.confirmTexts) { on -> update { it.copy(confirmTexts = on) } }
+            GlassDivider()
+            SettingRow("Phone and SMS permissions", subtitle = "Needed for Prism to call and text by itself", chevron = true) { nav.navigate(Routes.PERMISSIONS) }
+        }
+
         GlassGroup(backdrop, "Voice") {
             SwitchRow("Speak replies", "Read answers aloud with the phone's own voice", settings.speakReplies) { on -> update { it.copy(speakReplies = on) } }
             GlassDivider()

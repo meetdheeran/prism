@@ -6,6 +6,13 @@ A free, Siri-style assistant that gives you control of your phone and a new way 
 
 **New on `main` since v3.0:** the island moved into the notch. It can show several things at once, answers questions right there, and makes widgets for [Morse](https://github.com/meetdheeran/morse), a Nothing-style launcher.
 
+- **Works without internet, to a point**: plain commands are understood on the phone itself, with no key and no connection, and run instantly when you are online too
+  - `call dad`, `call dad on speaker`, `put it on speaker`, `speaker off`, `hang up`, `answer`
+  - `send a text saying when will you arrive to the party to my friend Rahul`, `text mom I'm on my way`
+  - `open Spotify`, `set a timer for 5 minutes`, `set an alarm for 7 am`, `flashlight on`, `pause the music`, `next song`
+  - Calls are placed and texts are sent by Prism itself once you turn on **Phone** and **SMS** in Permissions (a text is shown for one tap first; switch that off in Settings > Without internet). Without those switches it opens the dialer or a draft instead
+  - Voice works offline when the phone has an offline speech pack; typing always works
+  - Anything else (questions, the screen, the web) still needs a connection, and Prism says so
 - Chat with **Gemini**, **Groq** or **Claude** using your own key (stored in the Android Keystore, never shown again)
 - Voice in/out, conversation mode, phone actions via tools (apps, alarms, reminders, calendar, music, toggles)
 - **Screen / photo / document understanding**, text-selection writing tools, share target

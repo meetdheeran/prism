@@ -119,10 +119,8 @@ class SessionModel(private val ctx: Context, private val graph: AppGraph) {
         }
         scope.launch {
             settings.value = graph.prefs.settings.first()
-            if (autoListen && !graph.assistant.isConfigured()) {
-                error = Providers.missingKeyMessage(settings.value.provider)
-                return@launch
-            }
+            // No key is not a reason to stay deaf: "call dad" and the other on-device commands
+            // need none. The engine says what is missing if the request does need the model.
             if (autoListen) listen()
         }
     }

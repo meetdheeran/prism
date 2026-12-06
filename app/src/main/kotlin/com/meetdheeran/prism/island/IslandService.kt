@@ -669,6 +669,12 @@ class IslandService : Service() {
         setAsk(Ask(question = question, phase = Phase.Thinking))
         askJob = scope.launch {
             val graph = AppGraph.get(this@IslandService)
+            // "Call dad", "speaker", "text Rahul ...": done on the phone, no model, no connection.
+            runCatching { graph.engine.offlineQuick(question) }.getOrNull()?.let { done ->
+                finishAsk(Ask(question = question, answer = done.reply, phase = Phase.Idle))
+                if (done.speak && st.speakReplies) graph.speechOutput.speak(SpeechOutput.stripMarkdown(done.reply))
+                return@launch
+            }
             val text = StringBuilder()
             val failed = runCatching {
                 graph.engine.quick(question, system = Prompts.island(st)).collect { d ->

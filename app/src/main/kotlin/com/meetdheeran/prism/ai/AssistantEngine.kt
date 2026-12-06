@@ -8,6 +8,9 @@ import com.meetdheeran.prism.core.Settings
 import com.meetdheeran.prism.core.WebSearchMode
 import com.meetdheeran.prism.data.MessageEntity
 import com.meetdheeran.prism.island.MediaWatcher
+import com.meetdheeran.prism.offline.Net
+import com.meetdheeran.prism.offline.OfflineCommands
+import com.meetdheeran.prism.offline.OfflineRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +61,9 @@ class AssistantException(message: String) : Exception(message)
  *  - Nothing is ever mocked. Missing key -> [EngineEvent.Error] with the fix; a tool that
  *    fails reports its own error text back to the model and to the user chip.
  *  - Screenshots ([Attachment.name] == "screenshot") are sent once and never written to disk.
+ *  - Plain commands ("call dad", "put it on speaker", "text Rahul ...") are carried out on the
+ *    phone by [OfflineRunner] before any provider is contacted, so they work with no connection
+ *    and no key, and are instant when there is one. Anything else goes to the model as before.
  */
 class AssistantEngine(private val graph: AppGraph) : Assistant {
 
@@ -69,6 +75,7 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val activeJob = AtomicReference<Job?>(null)
+    private val offline by lazy { OfflineRunner(graph) }
     @Volatile private var pendingConfirmation: CompletableDeferred<Boolean>? = null
 
     // ---------------------------------------------------------------- Assistant contract
@@ -141,6 +148,16 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
         }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * The island's one-shot path for an on-device command: the reply to show, or null when
+     * [text] is not one (or names someone/something the phone doesn't know) and the model should
+     * answer. There is nowhere to confirm in the island, so a text opens as a draft there.
+     */
+    suspend fun offlineQuick(text: String): OfflineRunner.Outcome.Handled? = withContext(Dispatchers.IO) {
+        val cmd = OfflineCommands.parse(text) ?: return@withContext null
+        offline.run(cmd, canPass = isConfigured() && Net.isOnline(graph.app), confirm = null) as? OfflineRunner.Outcome.Handled
+    }
+
     // ---------------------------------------------------------------- the turn
 
     /** Mutable state of one user turn; lives only for the duration of [runTurn]. */
@@ -161,11 +178,12 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
         val settings = graph.prefs.current()
         val provider = Providers.forSettings(settings)
         val key = Providers.apiKey(graph.app, settings.provider)
+        val model = Providers.modelFor(settings, provider)
+        if (turn.attachments.isEmpty() && runOffline(turn, settings, modelReachable = key != null && model.isNotEmpty(), emit)) return
         if (key == null) {
             emit(EngineEvent.Error(Providers.missingKeyMessage(settings.provider), turn.conversationId))
             return
         }
-        val model = Providers.modelFor(settings, provider)
         if (model.isEmpty()) {
             emit(EngineEvent.Error("No ${settings.provider.label} model available. Pick one in Settings.", turn.conversationId))
             return
@@ -262,6 +280,54 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
         // Every round ended in more tool calls; stop honestly rather than loop forever.
         turn.finished = true
         emit(EngineEvent.Error("Stopped after $MAX_ROUNDS tool steps without a final answer. Try rephrasing.", convId))
+    }
+
+    // ---------------------------------------------------------------- on-device commands
+
+    /**
+     * Tries the turn as an on-device command. True = the turn is finished (done, or honestly
+     * refused); false = not a command, carry on to the model.
+     */
+    private suspend fun runOffline(turn: Turn, settings: Settings, modelReachable: Boolean, emit: suspend (EngineEvent) -> Unit): Boolean {
+        val online = Net.isOnline(graph.app)
+        val said = turn.text.substringBefore("\n\n[Text currently visible on screen]")
+        val cmd = OfflineCommands.parse(said)
+        if (cmd == null) {
+            if (online) return false
+            emit(EngineEvent.Error("You're offline, so I can't answer that right now. Without internet I can still do these: ${OfflineCommands.HELP}", turn.conversationId))
+            return true
+        }
+
+        emit(EngineEvent.Thinking)
+        val outcome = offline.run(cmd, canPass = modelReachable && online) { description ->
+            val gate = CompletableDeferred<Boolean>()
+            pendingConfirmation = gate
+            emit(EngineEvent.NeedsConfirmation(ToolCall("on-device", "send_text", "{}"), description))
+            try {
+                gate.await()
+            } finally {
+                if (pendingConfirmation === gate) pendingConfirmation = null
+            }
+        }
+        val handled = outcome as? OfflineRunner.Outcome.Handled ?: return false
+
+        // The conversation keeps the user's provider so they can carry on with the model later;
+        // the two messages themselves are marked as answered on the phone.
+        val convId = turn.conversationId
+            ?: graph.history.newConversation(settings.provider.id, ON_DEVICE, titleFor(turn))
+        turn.conversationId = convId
+        turn.providerId = ON_DEVICE
+        turn.model = ON_DEVICE
+        persistUserMessage(convId, turn, emptyList())
+        emit(EngineEvent.ToolDone("on_device", handled.chip))
+        turn.roundText.append(handled.reply)
+        turn.shown.append(handled.reply)
+        emit(EngineEvent.Text(handled.reply))
+        val id = persistAssistant(convId, turn, handled.reply, toolCalls = emptyList(), citations = emptyList())
+        turn.finished = true
+        // An empty fullText tells the UI not to read the reply aloud (a call is connecting).
+        emit(EngineEvent.Done(convId, id, if (handled.speak) handled.reply else ""))
+        return true
     }
 
     // ---------------------------------------------------------------- tools
@@ -558,6 +624,7 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
         const val MAX_IMAGE_SIDE = 1280
         const val JPEG_QUALITY = 82
         const val ATTACH_DIR = "attachments"
+        const val ON_DEVICE = "on-device"
 
         val TOOL_LABELS = mapOf(
             "open_app" to "Opening",

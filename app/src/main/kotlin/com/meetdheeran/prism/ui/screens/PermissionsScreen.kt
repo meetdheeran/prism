@@ -36,6 +36,9 @@ import com.meetdheeran.prism.ui.theme.PrismTypography
 
 private class Perm(val title: String, val why: String, val granted: (Context) -> Boolean, val fix: (Context, (String) -> Unit) -> Unit)
 
+/** Calling, ending/answering a call and bringing the call screen forward are one switch for the user. */
+private val PHONE_PERMISSIONS = arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE, Manifest.permission.ANSWER_PHONE_CALLS)
+
 /** Every optional permission, why it exists, its live status, and a one-tap fix. */
 @Composable
 fun PermissionsScreen(nav: NavController) {
@@ -49,6 +52,7 @@ fun PermissionsScreen(nav: NavController) {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
     val runtime = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+    val runtimeMany = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
     fun open(action: String, withPackage: Boolean = false) {
         val i = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (withPackage) i.data = Uri.parse("package:${ctx.packageName}")
@@ -64,6 +68,8 @@ fun PermissionsScreen(nav: NavController) {
             Perm("Bluetooth", "Toggle Bluetooth directly instead of via Shizuku.", { ContextCompat.checkSelfPermission(it, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED }) { _, req -> req(Manifest.permission.BLUETOOTH_CONNECT) },
             Perm("Calendar", "Read upcoming events; new events open the calendar app for you to save.", { ContextCompat.checkSelfPermission(it, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED }) { _, req -> req(Manifest.permission.READ_CALENDAR) },
             Perm("Contacts", "Look up numbers when you say a name.", { ContextCompat.checkSelfPermission(it, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED }) { _, req -> req(Manifest.permission.READ_CONTACTS) },
+            Perm("Phone", "\"Call dad\" places the call, \"hang up\" ends it. Works without internet. Off, Prism opens the dialer for you to tap.", { c -> PHONE_PERMISSIONS.all { ContextCompat.checkSelfPermission(c, it) == PackageManager.PERMISSION_GRANTED } }) { _, _ -> runtimeMany.launch(PHONE_PERMISSIONS) },
+            Perm("SMS", "\"Text Rahul saying I'm on my way\" sends the message. Works without internet. Off, Prism opens a draft for you to send.", { ContextCompat.checkSelfPermission(it, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED }) { _, req -> req(Manifest.permission.SEND_SMS) },
             Perm("Ignore battery optimisation", "Keeps the island and control center alive in the background on OxygenOS.", { it.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(it.packageName) }) { _, _ -> open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, true) },
             Perm("Default digital assistant", "Makes the assist gesture (swipe from a bottom corner / long-press home) open Prism with screen context.", { Settings.Secure.getString(it.contentResolver, "assistant")?.startsWith(it.packageName) == true }) { c, _ -> openDefaultAssistantPicker(c) },
         )

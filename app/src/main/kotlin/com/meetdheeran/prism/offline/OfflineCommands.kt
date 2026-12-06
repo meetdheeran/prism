@@ -1,0 +1,392 @@
+package com.meetdheeran.prism.offline
+
+/**
+ * What Prism can understand without a model, a key or a connection. Pure Kotlin (no Android) so
+ * the rules are unit-tested; [OfflineRunner] turns a command into the real action.
+ *
+ * WHY regexes and not a small on-device model: the OnePlus 7 has no NPU worth the name, and
+ * "call dad" must work in a lift. The grammar is deliberately narrow: anything it does not
+ * recognise with confidence returns null and goes to the cloud model as before.
+ */
+sealed interface OfflineCommand {
+    /** [who] is a spoken contact name ("dad", "rahul sharma") or a phone number. */
+    data class Call(val who: String, val speaker: Boolean) : OfflineCommand
+    data class Speaker(val on: Boolean) : OfflineCommand
+    data object HangUp : OfflineCommand
+    data object Answer : OfflineCommand
+
+    /**
+     * A text message. Speech has no punctuation, so "text saying see you at the party to rahul"
+     * can be cut in more than one place; [splits] lists every reading, best first, and the runner
+     * takes the first whose name is a real contact.
+     */
+    data class Text(val splits: List<Split>) : OfflineCommand {
+        data class Split(val who: String, val body: String)
+    }
+
+    data class OpenApp(val name: String) : OfflineCommand
+    data class Flashlight(val on: Boolean) : OfflineCommand
+    data class Timer(val seconds: Int) : OfflineCommand
+    /** [pm] is null when the user gave no am/pm and the hour is ambiguous. */
+    data class Alarm(val hour: Int, val minute: Int, val pm: Boolean?) : OfflineCommand
+    /** play, pause, next, previous. */
+    data class Media(val action: String) : OfflineCommand
+}
+
+object OfflineCommands {
+    private val I = RegexOption.IGNORE_CASE
+
+    /** The examples shown when Prism is offline and did not understand. */
+    const val HELP = "call dad · call dad on speaker · put it on speaker · hang up · " +
+        "text Rahul saying I'm on my way · open Spotify · set a timer for 5 minutes · " +
+        "set an alarm for 7 am · flashlight on · pause the music"
+
+    fun parse(raw: String): OfflineCommand? {
+        val t = clean(raw)
+        if (t.isEmpty() || t.length > 300) return null
+        return speaker(t) ?: callControl(t) ?: text(t) ?: call(t) ?: flashlight(t) ?: timer(t) ?: alarm(t) ?: media(t) ?: openApp(t)
+    }
+
+    // ------------------------------------------------------------------ cleaning
+
+    private val LEAD = Regex(
+        "^(?:(?:hey|hi|ok|okay|yo)\\s+)?(?:prism[,\\s]+)?(?:(?:can|could|would|will)\\s+you\\s+)?(?:please\\s+)?(?:i\\s+(?:want|need)\\s+(?:you\\s+)?to\\s+)?(?:just\\s+)?",
+        I,
+    )
+    private val TRAIL = Regex("(?:[,\\s]+(?:please|now|for me|right now|thanks|thank you))+$", I)
+
+    internal fun clean(raw: String): String {
+        var t = raw.trim().replace(Regex("\\s+"), " ").trimEnd('.', '!', '?', ',', ' ')
+        t = LEAD.replaceFirst(t, "")
+        t = TRAIL.replace(t, "")
+        return t.trim()
+    }
+
+    /** "my friend Rahul" -> "Rahul", "my dad's mobile" -> "dad". */
+    internal fun cleanName(raw: String): String {
+        var n = raw.trim().trimEnd('.', ',', '!', '?')
+        n = Regex("^(?:to\\s+)?(?:my\\s+)?(?:(?:best\\s+)?friend\\s+|buddy\\s+|colleague\\s+|brother\\s+(?=\\S)|sister\\s+(?=\\S))?", I).replaceFirst(n, "")
+        n = Regex("(?:'s)?\\s+(?:mobile|cell|cell ?phone|phone|number|mobile number|phone number)$", I).replace(n, "")
+        return n.trim()
+    }
+
+    // ------------------------------------------------------------------ calls
+
+    private const val SPK = "(?:loud\\s*)?speaker(?:\\s*phone)?(?:\\s+mode)?"
+    private val ON_SPEAKER_TAIL = Regex("\\s+(?:and\\s+)?(?:put\\s+(?:it|him|her|them)\\s+)?on\\s+(?:the\\s+)?$SPK$", I)
+
+    private val CALL_FORMS = listOf(
+        Regex("^(?:call|phone|ring|dial|telephone)\\s+(?:up\\s+)?(.+)$", I),
+        Regex("^(?:make|place|start)\\s+a\\s+(?:phone\\s+)?call\\s+(?:to|with)\\s+(.+)$", I),
+        Regex("^give\\s+(.+?)\\s+a\\s+(?:call|ring)$", I),
+    )
+
+    /** Words that start a request for the model, not a contact: "call me a taxi", "call it off". */
+    private val NOT_A_PERSON = Regex("^(?:me|it|us|this|that|a|an|the|back|off|out|for|in|on|someone|somebody|anyone)\\b", I)
+
+    private fun call(t: String): OfflineCommand? {
+        for (form in CALL_FORMS) {
+            var who = form.matchEntire(t)?.groupValues?.get(1) ?: continue
+            val speaker = ON_SPEAKER_TAIL.containsMatchIn(who)
+            if (speaker) who = ON_SPEAKER_TAIL.replace(who, "")
+            who = cleanName(who)
+            if (who.isEmpty() || NOT_A_PERSON.containsMatchIn(who)) return null
+            if (who.split(' ').size > 5) return null
+            return OfflineCommand.Call(who, speaker)
+        }
+        return null
+    }
+
+    private val SPEAKER_OFF = listOf(
+        Regex("^(?:turn|switch|put|take)\\s+(?:it\\s+|the call\\s+|the phone\\s+|me\\s+)?off\\s+(?:the\\s+)?$SPK$", I),
+        Regex("^(?:turn|switch)\\s+(?:the\\s+)?$SPK\\s+off$", I),
+        Regex("^$SPK\\s+off$", I),
+        Regex("^(?:disable|stop|no)\\s+(?:the\\s+)?$SPK$", I),
+        Regex("^(?:use|switch to|put it on|back to|go back to)\\s+(?:the\\s+)?(?:earpiece|ear piece|phone speaker|normal)$", I),
+    )
+    private val SPEAKER_ON = listOf(
+        Regex("^(?:put|turn|switch|set|get)\\s+(?:it|this|the call|the phone|me|him|her|them|call)?\\s*(?:on|to|onto|on to|in|into)\\s+(?:the\\s+)?$SPK$", I),
+        Regex("^(?:turn|switch|put)\\s+(?:on\\s+)?(?:the\\s+)?$SPK(?:\\s+on)?$", I),
+        Regex("^(?:on\\s+)?$SPK(?:\\s+on)?$", I),
+        Regex("^(?:enable|use)\\s+(?:the\\s+)?$SPK$", I),
+    )
+
+    private fun speaker(t: String): OfflineCommand? = when {
+        SPEAKER_OFF.any { it.matches(t) } -> OfflineCommand.Speaker(false)
+        SPEAKER_ON.any { it.matches(t) } -> OfflineCommand.Speaker(true)
+        else -> null
+    }
+
+    private val HANG_UP = Regex("^(?:hang\\s?up|(?:end|cut|drop|disconnect|finish|stop)(?:\\s+(?:the|this))?\\s+call|disconnect)(?:\\s+the\\s+(?:call|phone))?$", I)
+    private val ANSWER = Regex("^(?:answer|pick\\s?up)(?:\\s+(?:it|the|this))?(?:\\s+(?:call|phone))?$|^accept\\s+(?:the\\s+|this\\s+)?call$", I)
+
+    private fun callControl(t: String): OfflineCommand? = when {
+        HANG_UP.matches(t) -> OfflineCommand.HangUp
+        ANSWER.matches(t) -> OfflineCommand.Answer
+        else -> null
+    }
+
+    // ------------------------------------------------------------------ texts
+
+    private const val MSG = "(?:text|sms|message|msg)(?:\\s+message)?"
+    private const val SAYING = "(?:saying|that says|which says|and say|and tell (?:him|her|them)|telling (?:him|her|them)(?: that)?)"
+
+    private val TEXT_TO_NAME_SAYING = Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?$MSG\\s+to\\s+(.+?)\\s+$SAYING\\s+(.+)$", I)
+    private val TEXT_SAYING_REST = Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?$MSG\\s+$SAYING\\s+(.+)$", I)
+    private val SEND_NAME_A_TEXT = Regex("^send\\s+(.+?)\\s+(?:a\\s+|an\\s+)$MSG(?:\\s+$SAYING\\s+(.+))?$", I)
+    private val TEXT_TO_NAME = Regex("^(?:send\\s+)?(?:a\\s+|an\\s+)?$MSG\\s+to\\s+(.+)$", I)
+    private val TEXT_REST = Regex("^(?:text|sms|message|msg)\\s+(.+)$", I)
+    private val TELL_THAT = Regex("^(?:tell|inform)\\s+(.+?)\\s+that\\s+(.+)$", I)
+    private val SAYING_INSIDE = Regex("\\s+(?:$SAYING|that)\\s+", I)
+
+    private fun split(who: String, body: String) = OfflineCommand.Text.Split(cleanName(who), body.trim())
+
+    private fun text(t: String): OfflineCommand? {
+        TEXT_TO_NAME_SAYING.matchEntire(t)?.let { m -> return textOf(listOf(split(m.groupValues[1], m.groupValues[2]))) }
+
+        // "text saying <body> to <name>": the body may itself contain " to ", so try the last one first.
+        TEXT_SAYING_REST.matchEntire(t)?.let { m ->
+            val rest = m.groupValues[1]
+            val cuts = Regex("\\s+to\\s+", I).findAll(rest).toList().asReversed()
+            return textOf(cuts.map { c -> split(rest.substring(c.range.last + 1), rest.substring(0, c.range.first)) })
+        }
+
+        SEND_NAME_A_TEXT.matchEntire(t)?.let { m -> return textOf(listOf(split(m.groupValues[1], m.groupValues[2]))) }
+
+        // "text to <name>" with nothing to say yet, or "message to rahul i'm late".
+        TEXT_TO_NAME.matchEntire(t)?.let { m -> return textOf(leadingNameSplits(m.groupValues[1])) }
+
+        TEXT_REST.matchEntire(t)?.let { m ->
+            val rest = m.groupValues[1]
+            SAYING_INSIDE.find(rest)?.let { s ->
+                // A bare "that" may be part of the message ("text rahul i love that movie"), so keep the other readings.
+                return textOf(listOf(split(rest.substring(0, s.range.first), rest.substring(s.range.last + 1))) + leadingNameSplits(rest))
+            }
+            return textOf(leadingNameSplits(rest))
+        }
+
+        TELL_THAT.matchEntire(t)?.let { m -> return textOf(listOf(split(m.groupValues[1], m.groupValues[2]))) }
+        return null
+    }
+
+    /** "rahul sharma i'm on my way": the name is the first one, two or three words; longest first. */
+    private fun leadingNameSplits(rest: String): List<OfflineCommand.Text.Split> {
+        val stripped = Regex("^(?:my\\s+)?(?:(?:best\\s+)?friend\\s+)?", I).replaceFirst(rest.trim(), "")
+        val words = stripped.split(' ').filter { it.isNotEmpty() }
+        return (minOf(3, words.size) downTo 1).map { n ->
+            split(words.take(n).joinToString(" "), words.drop(n).joinToString(" "))
+        }
+    }
+
+    private fun textOf(splits: List<OfflineCommand.Text.Split>): OfflineCommand? {
+        val usable = splits.filter { it.who.isNotEmpty() && !NOT_A_PERSON.containsMatchIn(it.who) && it.who.split(' ').size <= 5 }
+        return if (usable.isEmpty()) null else OfflineCommand.Text(usable)
+    }
+
+    // ------------------------------------------------------------------ small device commands
+
+    private const val TORCH = "(?:flash\\s*light|torch|flash)"
+    private val TORCH_FORMS = listOf(
+        Regex("^(?:turn|switch|put)\\s+(on|off)\\s+(?:the\\s+|my\\s+)?$TORCH$", I),
+        Regex("^(?:turn|switch)\\s+(?:the\\s+|my\\s+)?$TORCH\\s+(on|off)$", I),
+        Regex("^(?:the\\s+)?(?:flash\\s*light|torch)(?:\\s+(on|off))?$", I),
+    )
+
+    private fun flashlight(t: String): OfflineCommand? {
+        for (f in TORCH_FORMS) {
+            val m = f.matchEntire(t) ?: continue
+            return OfflineCommand.Flashlight(!m.groupValues[1].equals("off", true))
+        }
+        return null
+    }
+
+    private val TIMER_FORMS = listOf(
+        Regex("^(?:(?:set|start|put|make|create)\\s+)?(?:a\\s+|an\\s+|the\\s+)?timer\\s+(?:for|of)\\s+(.+)$", I),
+        Regex("^(?:set|start|put|make|create)\\s+(?:a\\s+|an\\s+)?(.+?)\\s+timer$", I),
+    )
+    private val NUMBER_WORDS = mapOf(
+        "a" to 1, "an" to 1, "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7,
+        "eight" to 8, "nine" to 9, "ten" to 10, "fifteen" to 15, "twenty" to 20, "thirty" to 30, "forty" to 40,
+        "forty five" to 45, "fifty" to 50, "sixty" to 60, "ninety" to 90,
+    )
+    private val DURATION_PART = Regex(
+        "(\\d+(?:\\.\\d+)?|forty five|[a-z]+)[\\s-]*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b",
+        I,
+    )
+
+    internal fun parseDuration(raw: String): Int? {
+        var s = raw.lowercase().trim()
+        var total = 0.0
+        if (Regex("\\bhalf an hour\\b").containsMatchIn(s)) { total += 1800; s = s.replace("half an hour", " ") }
+        if (Regex("\\band a half\\b").containsMatchIn(s)) {
+            // "an hour and a half" / "two and a half minutes": half of whichever unit is named.
+            val unit = Regex("(hour|minute|min)").find(s)?.value
+            total += if (unit == "hour") 1800 else 30
+            s = s.replace("and a half", " ")
+        }
+        var matchedAll = s.replace(Regex("\\band\\b"), " ")
+        for (m in DURATION_PART.findAll(s)) {
+            val n = m.groupValues[1].toDoubleOrNull() ?: NUMBER_WORDS[m.groupValues[1].lowercase()]?.toDouble() ?: return null
+            val u = m.groupValues[2].lowercase()
+            total += n * when { u.startsWith("h") -> 3600; u.startsWith("m") -> 60; else -> 1 }
+            matchedAll = matchedAll.replace(m.value, " ")
+        }
+        // Anything left over means we did not really understand the sentence.
+        if (matchedAll.isNotBlank()) return null
+        val secs = total.toInt()
+        return secs.takeIf { it in 1..(24 * 3600) }
+    }
+
+    private fun timer(t: String): OfflineCommand? {
+        for (f in TIMER_FORMS) {
+            val m = f.matchEntire(t) ?: continue
+            return parseDuration(m.groupValues[1])?.let { OfflineCommand.Timer(it) }
+        }
+        return null
+    }
+
+    private val ALARM_FORMS = listOf(
+        Regex("^(?:set|create|make|put|add)\\s+(?:an?\\s+|the\\s+)?alarm\\s+(?:for|at)\\s+(.+)$", I),
+        Regex("^wake\\s+me\\s+(?:up\\s+)?at\\s+(.+)$", I),
+        Regex("^alarm\\s+(?:for|at)\\s+(.+)$", I),
+    )
+    private val CLOCK = Regex(
+        "^(\\d{1,2})(?:\\s*[:.]\\s*(\\d{2})|\\s+(\\d{2}))?\\s*(a\\.?\\s?m\\.?|p\\.?\\s?m\\.?|o'?clock)?" +
+            "(?:\\s+(?:in the\\s+|at\\s+)?(morning|afternoon|evening|night|tonight))?$",
+        I,
+    )
+
+    internal fun parseClock(raw: String): OfflineCommand.Alarm? {
+        val m = CLOCK.matchEntire(raw.trim()) ?: return null
+        val hour = m.groupValues[1].toInt()
+        val minute = (m.groupValues[2].ifEmpty { m.groupValues[3] }).ifEmpty { "0" }.toInt()
+        if (minute > 59 || hour > 23) return null
+        val mer = m.groupValues[4].lowercase().replace(".", "").replace(" ", "")
+        val part = m.groupValues[5].lowercase()
+        val pm: Boolean? = when {
+            hour > 12 || hour == 0 -> null // already 24-hour
+            mer == "am" || part == "morning" -> false
+            mer == "pm" || part in setOf("afternoon", "evening", "night", "tonight") -> true
+            else -> null
+        }
+        val hour24 = when {
+            hour > 12 || hour == 0 -> hour
+            pm == true -> if (hour == 12) 12 else hour + 12
+            pm == false -> if (hour == 12) 0 else hour
+            else -> hour
+        }
+        val ambiguous = pm == null && hour in 1..12
+        return OfflineCommand.Alarm(hour24, minute, if (ambiguous) null else hour24 >= 12)
+    }
+
+    private fun alarm(t: String): OfflineCommand? {
+        for (f in ALARM_FORMS) {
+            val m = f.matchEntire(t) ?: continue
+            return parseClock(m.groupValues[1])
+        }
+        return null
+    }
+
+    private const val TRACK = "(?:\\s+(?:the|this|that))?(?:\\s+(?:music|song|track|playback|video|audio))?"
+    private val MEDIA_FORMS = listOf(
+        Regex("^(?:pause|stop)$TRACK$", I) to "pause",
+        Regex("^(?:play|resume|continue|unpause)$TRACK$", I) to "play",
+        Regex("^(?:next|skip)$TRACK$", I) to "next",
+        Regex("^(?:play\\s+)?(?:the\\s+)?next(?:\\s+(?:song|track|one))$", I) to "next",
+        Regex("^(?:previous|last)$TRACK$", I) to "previous",
+        Regex("^(?:play\\s+)?(?:the\\s+)?(?:previous|last)(?:\\s+(?:song|track|one))$", I) to "previous",
+        Regex("^go\\s+back(?:\\s+a\\s+(?:song|track))?$", I) to "previous",
+    )
+
+    private fun media(t: String): OfflineCommand? =
+        MEDIA_FORMS.firstOrNull { it.first.matches(t) }?.let { OfflineCommand.Media(it.second) }
+
+    private val OPEN = Regex("^(?:open|launch|start|go to)\\s+(?:up\\s+)?(?:the\\s+|my\\s+)?(.+?)(?:\\s+app(?:lication)?)?$", I)
+
+    private fun openApp(t: String): OfflineCommand? {
+        val name = OPEN.matchEntire(t)?.groupValues?.get(1)?.trim() ?: return null
+        // An app name is short; a long tail ("open the door for the delivery guy") is a sentence for the model.
+        if (name.isEmpty() || name.split(' ').size > 3) return null
+        return OfflineCommand.OpenApp(name)
+    }
+}
+
+/**
+ * Picks the contact the user meant from the names in the address book. Pure, so it is tested.
+ * Speech gives "dad" where the book says "Dad ❤️" or "Appa", and "rahul" where it says
+ * "Rahul Sharma (office)"; a wrong pick places a real call, so ties are reported, not guessed.
+ */
+object ContactMatcher {
+    /** Family words people say versus what they saved. Only tried when the plain word finds nobody. */
+    private val RELATIVES = listOf(
+        setOf("dad", "daddy", "father", "papa", "pappa", "appa", "baba", "abba", "pa", "pop", "pops", "nanna", "achan", "bapu"),
+        setOf("mom", "mum", "mommy", "mummy", "mother", "mama", "mamma", "amma", "ma", "ammi", "aai", "maa"),
+        setOf("wife", "wifey", "missus"),
+        setOf("husband", "hubby"),
+        setOf("grandma", "grandmother", "granny", "nana", "nani", "dadi", "paati", "ammamma"),
+        setOf("grandpa", "grandfather", "granddad", "thatha", "dada", "nanaji"),
+        setOf("brother", "bro", "anna", "bhai", "bhaiya"),
+        setOf("sister", "sis", "akka", "didi"),
+    )
+
+    fun normalize(s: String): String =
+        java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+            .replace(Regex("[^\\p{L}\\p{Nd} ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    /** 0 = no match. Higher is better: 100 exact, 80 every word present, 60 word prefixes, 40 one typo per word. */
+    fun score(spoken: String, contactName: String): Int {
+        val q = normalize(spoken)
+        val c = normalize(contactName)
+        if (q.isEmpty() || c.isEmpty()) return 0
+        if (q == c) return 100
+        val qt = q.split(' ')
+        val ct = c.split(' ')
+        // Fewer leftover words in the contact's name = closer ("rahul" prefers "Rahul" over "Rahul Sharma Office").
+        val extra = (ct.size - qt.size).coerceIn(0, 9)
+        if (qt.all { it in ct }) return 80 - extra
+        if (qt.all { w -> ct.any { it.startsWith(w) } } && qt.all { it.length >= 3 }) return 60 - extra
+        if (qt.all { w -> ct.any { near(w, it) } }) return 40 - extra
+        return 0
+    }
+
+    /** Below this a match rests on a near-spelling ("mark" ~ "Mary"): good enough to offer, not to act on unasked. */
+    const val SURE = 50
+
+    /** Indices of the best-scoring names (several = a tie the user must settle). */
+    fun best(spoken: String, names: List<String>): List<Int> {
+        val direct = pick(listOf(spoken), names)
+        if (direct.isNotEmpty()) return direct
+        val word = normalize(spoken)
+        val family = RELATIVES.firstOrNull { word in it } ?: return emptyList()
+        return pick(family.toList(), names)
+    }
+
+    private fun pick(spoken: List<String>, names: List<String>): List<Int> {
+        val scores = names.map { n -> spoken.maxOf { score(it, n) } }
+        val top = scores.maxOrNull() ?: 0
+        if (top == 0) return emptyList()
+        return scores.indices.filter { scores[it] == top }
+    }
+
+    /** One edit apart, for words long enough that one edit is a slip and not another name. */
+    private fun near(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (a.length < 4 || b.length < 4 || kotlin.math.abs(a.length - b.length) > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) { i++; j++; continue }
+            if (++edits > 1) return false
+            when {
+                a.length > b.length -> i++
+                a.length < b.length -> j++
+                else -> { i++; j++ }
+            }
+        }
+        return edits + (a.length - i) + (b.length - j) <= 1
+    }
+}

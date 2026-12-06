@@ -9,6 +9,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.meetdheeran.prism.core.VoiceInputMode
+import com.meetdheeran.prism.offline.Net
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,9 +101,14 @@ class SpeechInput(context: Context) {
             fail("Prism needs the microphone to listen", SpeechFix.GRANT_MIC)
             return@onMain
         }
-        when (mode) {
-            VoiceInputMode.SYSTEM -> startSystem(id, onFinal)
-            VoiceInputMode.GROQ_WHISPER, VoiceInputMode.GEMINI_AUDIO -> startCloud(id, mode, onFinal, transcribe)
+        // Cloud transcription cannot work without a connection; the phone's own recogniser can
+        // (with its offline language pack), which is what keeps "call dad" working in a dead zone.
+        val offline = !Net.isOnline(ctx)
+        val effective = if (offline && isSystemRecognitionAvailable()) VoiceInputMode.SYSTEM else mode
+        activeMode = effective
+        when (effective) {
+            VoiceInputMode.SYSTEM -> startSystem(id, onFinal, preferOffline = offline)
+            VoiceInputMode.GROQ_WHISPER, VoiceInputMode.GEMINI_AUDIO -> startCloud(id, effective, onFinal, transcribe)
         }
     }
 
@@ -133,7 +139,7 @@ class SpeechInput(context: Context) {
 
     // ---- system recogniser ----------------------------------------------------------------
 
-    private fun startSystem(id: Int, onFinal: (String) -> Unit) {
+    private fun startSystem(id: Int, onFinal: (String) -> Unit, preferOffline: Boolean = false) {
         if (!isSystemRecognitionAvailable()) {
             fail("No speech recognition service on this phone", SpeechFix.INSTALL_SPEECH_SERVICE)
             return
@@ -156,6 +162,8 @@ class SpeechInput(context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // Only when there is no connection: the online recogniser is the more accurate one.
+            if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             // Match the cloud modes' feel: stop about a second after the sentence ends.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, WavRecorder.SILENCE_AFTER_SPEECH_MS)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, WavRecorder.SILENCE_AFTER_SPEECH_MS)
@@ -233,7 +241,7 @@ class SpeechInput(context: Context) {
         SpeechRecognizer.ERROR_AUDIO -> "Microphone problem — is another app using it?" to SpeechFix.RETRY
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Prism needs the microphone to listen" to SpeechFix.GRANT_MIC
         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-            "Speech recognition needs a connection right now" to SpeechFix.RETRY
+            "Voice needs an offline speech pack when there's no internet (download your language in the Google app's voice settings). You can still type the command." to SpeechFix.INSTALL_SPEECH_SERVICE
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The speech recogniser is busy — try again" to SpeechFix.RETRY
         SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "The speech service had a problem" to SpeechFix.RETRY
         SpeechRecognizer.ERROR_CLIENT -> "Speech recogniser error — try again" to SpeechFix.RETRY

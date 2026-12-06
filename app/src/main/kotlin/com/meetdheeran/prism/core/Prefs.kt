@@ -148,6 +148,8 @@ data class Settings(
     val edgeLights: Boolean = true,
     /** The user has read the phone agent's privacy notice and switched it on. */
     val agentConsent: Boolean = false,
+    /** Show a text message and wait for a tap before Prism sends it by itself. */
+    val confirmTexts: Boolean = true,
 )
 
 class Prefs(private val ctx: Context) {
@@ -208,6 +210,7 @@ class Prefs(private val ctx: Context) {
         val typewriterCps = intPreferencesKey("typewriter_cps")
         val edgeLights = booleanPreferencesKey("edge_lights")
         val agentConsent = booleanPreferencesKey("agent_consent")
+        val confirmTexts = booleanPreferencesKey("confirm_texts")
     }
 
     private fun Preferences.toSettings() = Settings(
@@ -267,6 +270,7 @@ class Prefs(private val ctx: Context) {
         typewriterCps = this[K.typewriterCps] ?: 90,
         edgeLights = this[K.edgeLights] ?: true,
         agentConsent = this[K.agentConsent] ?: false,
+        confirmTexts = this[K.confirmTexts] ?: true,
     )
 
     val settings: Flow<Settings> = ctx.dataStore.data.map { it.toSettings() }
@@ -332,6 +336,7 @@ class Prefs(private val ctx: Context) {
             p[K.typewriterCps] = s.typewriterCps
             p[K.edgeLights] = s.edgeLights
             p[K.agentConsent] = s.agentConsent
+            p[K.confirmTexts] = s.confirmTexts
         }
     }
 }

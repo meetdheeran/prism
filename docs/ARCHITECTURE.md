@@ -92,6 +92,32 @@ Names are snake_case, arguments flat. Each `ToolHandler` maps to a public Androi
 `dial`, `send_sms_draft` (opens the SMS app pre-filled, never sends), `create_calendar_event`,
 `forget`. The engine shows a glass confirmation sheet before running those.
 
+## On-device commands (`offline`)
+
+`AssistantEngine.runTurn` tries every attachment-free turn as an on-device command before it
+looks for a key or a network: `OfflineCommands.parse(text)` (pure Kotlin regex grammar, unit
+tested) -> `OfflineRunner.run(cmd)` -> the turn is persisted with provider `on-device` and the
+usual `ToolDone` / `Text` / `Done` events. The island's hold-to-ask uses `engine.offlineQuick`.
+
+- Grammar: call (optionally "on speaker"), speaker on/off, hang up, answer, text, open app,
+  timer, alarm, flashlight, media. It is narrow on purpose: no match -> the model, as before.
+  A match that cannot be grounded (unknown contact or app) also goes to the model when one is
+  reachable; offline it gets an honest "couldn't find".
+- `ContactMatcher` scores address-book names (exact > all words > prefixes > one typo) with a
+  small table of family words ("dad" -> "Appa"). Ties are read back, never guessed; a
+  near-spelling match always asks before calling or texting.
+- `PhoneCalls.place` uses `TelecomManager.placeCall` (CALL_PHONE), with
+  `EXTRA_START_CALL_WITH_SPEAKERPHONE` for "call dad on speaker". `hangUp`/`answer` need
+  ANSWER_PHONE_CALLS. `Sms.send` uses `SmsManager` (SEND_SMS) and waits for the sent result.
+  Without a permission each falls back to the dialer / a draft and says so.
+- Speaker during a call: only the dialer may route call audio, so `setSpeaker` presses the
+  dialer's own Speaker button through `AgentAccessibilityService`, after trying the audio
+  system directly and checking `isSpeakerphoneOn`. NOT yet verified on the OnePlus 7.
+- Calls and call controls reply silently (`Done.fullText` empty) so TTS never talks into a call.
+- Offline, `SpeechInput` switches to the system recogniser with `EXTRA_PREFER_OFFLINE`.
+- This supersedes "nothing calls or sends on its own" for these two commands only: the model's
+  `dial` and `send_sms_draft` tools still only open the pre-filled system app.
+
 ## Control center
 
 - `ControlCenterService`: foreground service (notification "Prism controls are on") that
