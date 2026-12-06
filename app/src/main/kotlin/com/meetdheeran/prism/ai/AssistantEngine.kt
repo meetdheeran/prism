@@ -154,9 +154,13 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
      * answer. There is nowhere to confirm in the island, so a text opens as a draft there.
      */
     suspend fun offlineQuick(text: String): OfflineRunner.Outcome.Handled? = withContext(Dispatchers.IO) {
+        offline.followUp(text, confirm = null)?.let { return@withContext it as? OfflineRunner.Outcome.Handled }
         val cmd = OfflineCommands.parse(text) ?: return@withContext null
         offline.run(cmd, canPass = isConfigured() && Net.isOnline(graph.app), confirm = null) as? OfflineRunner.Outcome.Handled
     }
+
+    /** Carries on retrying texts that are waiting for mobile signal (called when the app starts). */
+    fun resumeOutbox() = offline.resumeOutbox()
 
     // ---------------------------------------------------------------- the turn
 
@@ -291,25 +295,28 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
     private suspend fun runOffline(turn: Turn, settings: Settings, modelReachable: Boolean, emit: suspend (EngineEvent) -> Unit): Boolean {
         val online = Net.isOnline(graph.app)
         val said = turn.text.substringBefore("\n\n[Text currently visible on screen]")
-        val cmd = OfflineCommands.parse(said)
-        if (cmd == null) {
-            if (online) return false
-            emit(EngineEvent.Error("You're offline, so I can't answer that right now. Without internet I can still do these: ${OfflineCommands.HELP}", turn.conversationId))
-            return true
-        }
-
-        emit(EngineEvent.Thinking)
-        val outcome = offline.run(cmd, canPass = modelReachable && online) { description ->
+        val confirm: suspend (String) -> Boolean = { description ->
             val gate = CompletableDeferred<Boolean>()
             pendingConfirmation = gate
-            emit(EngineEvent.NeedsConfirmation(ToolCall("on-device", "send_text", "{}"), description))
+            emit(EngineEvent.NeedsConfirmation(ToolCall("on-device", "confirm", "{}"), description))
             try {
                 gate.await()
             } finally {
                 if (pendingConfirmation === gate) pendingConfirmation = null
             }
         }
-        val handled = outcome as? OfflineRunner.Outcome.Handled ?: return false
+        // First: is this the answer to something Prism just asked ("What's on the grocery list?")
+        val outcome = offline.followUp(said, confirm) ?: OfflineCommands.parse(said)?.let { cmd ->
+            emit(EngineEvent.Thinking)
+            offline.run(cmd, canPass = modelReachable && online, confirm)
+        }
+        val handled = outcome as? OfflineRunner.Outcome.Handled
+        if (handled == null) {
+            // Not a command (or one about someone the phone doesn't know): the model's job, if it can be reached.
+            if (online) return false
+            emit(EngineEvent.Error("You're offline, so I can't answer that right now. Without internet I can still do these: ${OfflineCommands.HELP}", turn.conversationId))
+            return true
+        }
 
         // The conversation keeps the user's provider so they can carry on with the model later;
         // the two messages themselves are marked as answered on the phone.

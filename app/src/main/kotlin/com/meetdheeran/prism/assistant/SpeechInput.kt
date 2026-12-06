@@ -84,6 +84,15 @@ class SpeechInput(context: Context) {
 
     val isListening: Boolean get() = _state.value is SpeechState.Listening || _state.value is SpeechState.Processing
 
+    /** This instance currently holds the mic (so the wake-word listener must not). */
+    private var holding = false
+        set(value) {
+            if (field == value) return
+            field = value
+            holders += if (value) 1 else -1
+            micInUse.value = holders > 0
+        }
+
     fun hasMicPermission(): Boolean = recorder.hasPermission()
 
     /** True when a RecognitionService is installed (needs the `<queries>` entry in the manifest). */
@@ -103,6 +112,7 @@ class SpeechInput(context: Context) {
         }
         // Cloud transcription cannot work without a connection; the phone's own recogniser can
         // (with its offline language pack), which is what keeps "call dad" working in a dead zone.
+        holding = true
         val offline = !Net.isOnline(ctx)
         val effective = if (offline && isSystemRecognitionAvailable()) VoiceInputMode.SYSTEM else mode
         activeMode = effective
@@ -312,6 +322,7 @@ class SpeechInput(context: Context) {
     // ---- shared -----------------------------------------------------------------------------
 
     private fun deliver(text: String, onFinal: (String) -> Unit) {
+        holding = false
         focus.abandon()
         activeMode = null
         _state.value = SpeechState.Result(text)
@@ -319,6 +330,7 @@ class SpeechInput(context: Context) {
     }
 
     private fun fail(message: String, fix: SpeechFix) {
+        holding = false
         focus.abandon()
         activeMode = null
         _state.value = SpeechState.Error(message, fix)
@@ -326,6 +338,7 @@ class SpeechInput(context: Context) {
 
     /** Stops whatever is running without touching [state]; callers set the state they want next. */
     private fun cancelInternal() {
+        holding = false
         session++
         cloudJob?.cancel()
         cloudJob = null
@@ -339,5 +352,11 @@ class SpeechInput(context: Context) {
 
     private fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+
+    companion object {
+        private var holders = 0
+        /** True while any SpeechInput in the app has the microphone open. Main thread only writes. */
+        val micInUse = MutableStateFlow(false)
     }
 }

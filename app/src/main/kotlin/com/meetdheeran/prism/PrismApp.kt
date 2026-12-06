@@ -40,10 +40,13 @@ class PrismApp : Application() {
         // Overlay services the user left on come back with the app (they die with the process on reinstall).
         graph.scope.launch {
             runCatching { ReminderScheduler.rescheduleAll(this@PrismApp) }
+            // Texts that were waiting for signal when Prism last stopped.
+            runCatching { graph.engine.resumeOutbox() }
             val selected = graph.prefs.current().provider
             com.meetdheeran.prism.ai.Providers.providerWithKey(this@PrismApp, selected)?.let { p -> graph.prefs.update { it.copy(provider = p) } }
             val s = graph.prefs.current()
             runCatching {
+                if (s.wakeWord) com.meetdheeran.prism.wake.WakeWordService.set(this@PrismApp, true)
                 if (s.controlCenterEnabled) ContextCompat.startForegroundService(this@PrismApp, Intent(this@PrismApp, ControlCenterService::class.java).setAction("start"))
                 if (s.islandEnabled) ContextCompat.startForegroundService(this@PrismApp, Intent(this@PrismApp, IslandService::class.java).setAction("start"))
                 if (s.aodEnabled) ContextCompat.startForegroundService(this@PrismApp, Intent(this@PrismApp, com.meetdheeran.prism.aod.AodService::class.java).setAction("start"))

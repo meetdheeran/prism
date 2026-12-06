@@ -150,6 +150,14 @@ data class Settings(
     val agentConsent: Boolean = false,
     /** Show a text message and wait for a tap before Prism sends it by itself. */
     val confirmTexts: Boolean = true,
+    /** "nick<TAB>contact name" per line: what the user calls people versus how they are saved. */
+    val nicknames: String = "",
+    /** Messages go through WhatsApp unless the user says "by SMS". */
+    val preferWhatsApp: Boolean = false,
+    /** Prism may wake and unlock the phone (with the PIN in SecureStore) to finish a task, then lock it again. */
+    val autoUnlock: Boolean = false,
+    /** Always listen for "hey <name>", screen off included. */
+    val wakeWord: Boolean = false,
 )
 
 class Prefs(private val ctx: Context) {
@@ -211,6 +219,10 @@ class Prefs(private val ctx: Context) {
         val edgeLights = booleanPreferencesKey("edge_lights")
         val agentConsent = booleanPreferencesKey("agent_consent")
         val confirmTexts = booleanPreferencesKey("confirm_texts")
+        val nicknames = stringPreferencesKey("nicknames")
+        val preferWhatsApp = booleanPreferencesKey("prefer_whatsapp")
+        val autoUnlock = booleanPreferencesKey("auto_unlock")
+        val wakeWord = booleanPreferencesKey("wake_word")
     }
 
     private fun Preferences.toSettings() = Settings(
@@ -271,6 +283,10 @@ class Prefs(private val ctx: Context) {
         edgeLights = this[K.edgeLights] ?: true,
         agentConsent = this[K.agentConsent] ?: false,
         confirmTexts = this[K.confirmTexts] ?: true,
+        nicknames = this[K.nicknames] ?: "",
+        preferWhatsApp = this[K.preferWhatsApp] ?: false,
+        autoUnlock = this[K.autoUnlock] ?: false,
+        wakeWord = this[K.wakeWord] ?: false,
     )
 
     val settings: Flow<Settings> = ctx.dataStore.data.map { it.toSettings() }
@@ -337,6 +353,10 @@ class Prefs(private val ctx: Context) {
             p[K.edgeLights] = s.edgeLights
             p[K.agentConsent] = s.agentConsent
             p[K.confirmTexts] = s.confirmTexts
+            p[K.nicknames] = s.nicknames
+            p[K.preferWhatsApp] = s.preferWhatsApp
+            p[K.autoUnlock] = s.autoUnlock
+            p[K.wakeWord] = s.wakeWord
         }
     }
 }

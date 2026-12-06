@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Lets Prism see whether WhatsApp is installed and open a chat in it. -->
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -35,6 +41,8 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <!-- "Hey Prism" with the screen off: a foreground service that keeps the mic open for the offline wake word. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Reminders fire on time even in Doze. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -146,6 +154,7 @@
         </service>
 
         <service android:name=".island.IslandService" android:exported="false" />
+        <service android:name=".wake.WakeWordService" android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name=".aod.AodService" android:exported="false" />
         <!-- Phone agent. Android only binds it after the user switches it on in Accessibility settings. -->
         <service

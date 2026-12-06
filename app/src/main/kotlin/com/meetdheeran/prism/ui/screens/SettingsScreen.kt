@@ -224,10 +224,60 @@ fun SettingsScreen(nav: NavController) {
             }
         }
 
-        GlassGroup(backdrop, "Without internet", footer = "These work with no connection and no key: call dad · call dad on speaker · put it on speaker · hang up · text Rahul saying I'm on my way · open an app · timers · alarms · flashlight · pause / next. Calls and texts need the Phone and SMS switches in Permissions.") {
+        GlassGroup(backdrop, "Without internet", footer = "These work with no connection and no key: call dad · call dad on speaker · put it on speaker · hang up · text Rahul saying I'm on my way · send mom the grocery list · macha is saved as Karthik · open an app · timers · alarms · flashlight · pause / next. Calls and texts need the Phone and SMS switches in Permissions.") {
             SwitchRow("Ask before sending a text", "Show the message and wait for your tap. Off, Prism sends it as soon as you say it", settings.confirmTexts) { on -> update { it.copy(confirmTexts = on) } }
             GlassDivider()
             SettingRow("Phone and SMS permissions", subtitle = "Needed for Prism to call and text by itself", chevron = true) { nav.navigate(Routes.PERMISSIONS) }
+        }
+
+        val wakeState by com.meetdheeran.prism.wake.WakeWordService.state.collectAsState()
+        var hasPin by remember { mutableStateOf(SecureStore.has(ctx, SecureStore.KEY_UNLOCK_PIN)) }
+        GlassGroup(
+            backdrop, "Hands-free",
+            footer = "With the wake word on, say \"Hey ${settings.assistantName}\" and then the request; Prism answers out loud and asks yes or no before sending. " +
+                "It works best with Prism as your default assistant, and it uses more battery because the microphone never sleeps. " +
+                "Unlock by itself lets anyone who can say the wake word near your phone make it unlock and act, so leave it off if that worries you. " +
+                "The PIN is stored encrypted on this phone and never leaves it. Pattern locks are not supported.",
+        ) {
+            SwitchRow("Wake word: \"Hey ${settings.assistantName}\"", "Listens all the time, screen off included. Nothing leaves the phone", settings.wakeWord) { on ->
+                if (on && ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    nav.navigate(Routes.PERMISSIONS); return@SwitchRow
+                }
+                update { it.copy(wakeWord = on) }
+                com.meetdheeran.prism.wake.WakeWordService.set(ctx, on)
+            }
+            if (settings.wakeWord) {
+                GlassDivider()
+                SettingRow("Wake word status", subtitle = wakeState.label)
+            }
+            GlassDivider()
+            SwitchRow("Send messages on WhatsApp", "Instead of SMS. Prism opens the chat and presses Send, so it needs the accessibility switch and an unlocked phone. Say \"by SMS\" for a normal text", settings.preferWhatsApp) { on -> update { it.copy(preferWhatsApp = on) } }
+            GlassDivider()
+            SettingRow("Lock screen PIN", subtitle = if (hasPin) "Saved. Type a new one to change it, or clear it to remove" else "Type your PIN here to allow unlocking", trailing = {
+                var pin by remember { mutableStateOf("") }
+                BasicTextField(
+                    pin,
+                    { typed ->
+                        pin = typed.filter(Char::isDigit).take(16)
+                        if (pin.length >= 4) { SecureStore.put(ctx, SecureStore.KEY_UNLOCK_PIN, pin); hasPin = true }
+                    },
+                    textStyle = PrismTypography.bodyLarge.copy(color = accent), singleLine = true, cursorBrush = SolidColor(accent),
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                    modifier = Modifier.width(120.dp),
+                )
+            })
+            if (hasPin) {
+                GlassDivider()
+                SettingRow("Remove saved PIN", danger = true) {
+                    SecureStore.remove(ctx, SecureStore.KEY_UNLOCK_PIN); hasPin = false
+                    update { it.copy(autoUnlock = false) }
+                }
+            }
+            GlassDivider()
+            SwitchRow("Unlock by itself", "When a request needs the screen (WhatsApp), Prism wakes the phone, enters your PIN, does it and locks again", settings.autoUnlock && hasPin, enabled = hasPin) { on -> update { it.copy(autoUnlock = on) } }
+            GlassDivider()
+            SettingRow("Nicknames", subtitle = com.meetdheeran.prism.offline.Nicknames.parse(settings.nicknames).entries.joinToString { "${it.key} = ${it.value}" }.ifEmpty { "None yet. Say: macha is saved as Karthik" })
         }
 
         GlassGroup(backdrop, "Voice") {

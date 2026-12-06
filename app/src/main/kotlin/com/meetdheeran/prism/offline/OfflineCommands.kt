@@ -10,7 +10,7 @@ package com.meetdheeran.prism.offline
  */
 sealed interface OfflineCommand {
     /** [who] is a spoken contact name ("dad", "rahul sharma") or a phone number. */
-    data class Call(val who: String, val speaker: Boolean) : OfflineCommand
+    data class Call(val who: String, val speaker: Boolean, val headset: Boolean = false) : OfflineCommand
     data class Speaker(val on: Boolean) : OfflineCommand
     data object HangUp : OfflineCommand
     data object Answer : OfflineCommand
@@ -20,9 +20,25 @@ sealed interface OfflineCommand {
      * can be cut in more than one place; [splits] lists every reading, best first, and the runner
      * takes the first whose name is a real contact.
      */
-    data class Text(val splits: List<Split>) : OfflineCommand {
+    data class Text(
+        val splits: List<Split>,
+        /** SMS or WhatsApp when the user named one; null = their default in Settings. */
+        val via: Channel? = null,
+        /** "send mom the grocery list": the message starts with this, and Prism asks for the rest. */
+        val title: String? = null,
+    ) : OfflineCommand {
         data class Split(val who: String, val body: String)
     }
+
+    enum class Channel { SMS, WHATSAPP }
+
+    /**
+     * "Macha is saved as Karthik". [sure] is false for the bare "macha is karthik", which is only
+     * a nickname if the right-hand side really is a contact; otherwise it is a sentence for the model.
+     */
+    data class Nickname(val nick: String, val contact: String, val sure: Boolean) : OfflineCommand
+    data class ForgetNickname(val nick: String) : OfflineCommand
+    data object ListNicknames : OfflineCommand
 
     data class OpenApp(val name: String) : OfflineCommand
     data class Flashlight(val on: Boolean) : OfflineCommand
@@ -38,14 +54,29 @@ object OfflineCommands {
 
     /** The examples shown when Prism is offline and did not understand. */
     const val HELP = "call dad · call dad on speaker · put it on speaker · hang up · " +
-        "text Rahul saying I'm on my way · open Spotify · set a timer for 5 minutes · " +
+        "text Rahul saying I'm on my way · send mom the grocery list · macha is saved as Karthik · open Spotify · set a timer for 5 minutes · " +
         "set an alarm for 7 am · flashlight on · pause the music"
 
     fun parse(raw: String): OfflineCommand? {
         val t = clean(raw)
         if (t.isEmpty() || t.length > 300) return null
-        return speaker(t) ?: callControl(t) ?: text(t) ?: call(t) ?: flashlight(t) ?: timer(t) ?: alarm(t) ?: media(t) ?: openApp(t)
+        return speaker(t) ?: callControl(t) ?: nicknames(t) ?: text(t) ?: call(t) ?: flashlight(t) ?: timer(t) ?: alarm(t) ?: media(t) ?: openApp(t)
+            ?: bareNickname(t)
     }
+
+    /** For a spoken yes/no question ("Send this text to Amma?"). Null = neither. */
+    fun yesNo(raw: String): Boolean? {
+        val t = raw.trim().lowercase().trimEnd('.', '!', '?', ',')
+        return when {
+            Regex("^(?:yes|yeah|yep|yup|ya|sure|ok|okay|do it|send|send it|go ahead|go|confirm|correct|right|please do|call|haan|aama)(?:\\s+(?:please|send it|do it|go ahead))?$").matches(t) -> true
+            Regex("^(?:no|nope|nah|don'?t|do not|cancel|stop|never ?mind|wait|wrong|not now|leave it|illa|nahi)(?:\\s+.*)?$").matches(t) -> false
+            else -> null
+        }
+    }
+
+    /** "Cancel", "never mind": drops a question Prism asked ("What should I say to Amma?"). */
+    fun isCancel(raw: String): Boolean =
+        Regex("^(?:cancel|cancel it|never ?mind|forget it|nothing|stop|leave it|no|don'?t send(?: it)?)$", I).matches(raw.trim().trimEnd('.', '!', '?', ','))
 
     // ------------------------------------------------------------------ cleaning
 
@@ -75,6 +106,12 @@ object OfflineCommands {
     private const val SPK = "(?:loud\\s*)?speaker(?:\\s*phone)?(?:\\s+mode)?"
     private val ON_SPEAKER_TAIL = Regex("\\s+(?:and\\s+)?(?:put\\s+(?:it|him|her|them)\\s+)?on\\s+(?:the\\s+)?$SPK$", I)
 
+    private val HEADSET_TAIL = Regex(
+        "\\s+(?:and\\s+)?(?:(?:connect|put|route|send|switch|play)\\s+(?:it\\s+|the call\\s+)?)?(?:to|on|through|in|with|via|using|over)\\s+(?:my\\s+|the\\s+)?" +
+            "(?:bluetooth\\s+)?(?:head\\s?phones?|ear\\s?phones?|ear\\s?buds?|head\\s?set|buds|airpods|bluetooth)$",
+        I,
+    )
+
     private val CALL_FORMS = listOf(
         Regex("^(?:call|phone|ring|dial|telephone)\\s+(?:up\\s+)?(.+)$", I),
         Regex("^(?:make|place|start)\\s+a\\s+(?:phone\\s+)?call\\s+(?:to|with)\\s+(.+)$", I),
@@ -89,10 +126,12 @@ object OfflineCommands {
             var who = form.matchEntire(t)?.groupValues?.get(1) ?: continue
             val speaker = ON_SPEAKER_TAIL.containsMatchIn(who)
             if (speaker) who = ON_SPEAKER_TAIL.replace(who, "")
+            val headset = HEADSET_TAIL.containsMatchIn(who)
+            if (headset) who = HEADSET_TAIL.replace(who, "")
             who = cleanName(who)
             if (who.isEmpty() || NOT_A_PERSON.containsMatchIn(who)) return null
             if (who.split(' ').size > 5) return null
-            return OfflineCommand.Call(who, speaker)
+            return OfflineCommand.Call(who, speaker, headset)
         }
         return null
     }
@@ -141,7 +180,34 @@ object OfflineCommands {
 
     private fun split(who: String, body: String) = OfflineCommand.Text.Split(cleanName(who), body.trim())
 
-    private fun text(t: String): OfflineCommand? {
+    private val VIA_WHATSAPP_TAIL = Regex("\\s+(?:on|via|through|in|using|over|by)\\s+whats\\s?app$", I)
+    private val VIA_SMS_TAIL = Regex("\\s+(?:on|via|through|using|over|by|as an?)\\s+(?:sms|text message|text|normal message)$", I)
+    private val WHATSAPP_LEAD = Regex("^(send\\s+)?(?:(?:a|an)\\s+)?whats\\s?app(?:\\s+message)?\\s+", I)
+    private val SEND_NAME_THE_LIST = Regex("^send\\s+(.+?)\\s+(?:the|a|my|our)\\s+(.+?\\blist)$", I)
+    private val SEND_THE_LIST_TO_NAME = Regex("^send\\s+(?:the|a|my|our)\\s+(.+?\\blist)\\s+to\\s+(.+)$", I)
+
+    /** Works out SMS / WhatsApp from the sentence, then parses what is left as an ordinary text. */
+    private fun text(raw: String): OfflineCommand? {
+        var t = raw
+        var via: OfflineCommand.Channel? = null
+        when {
+            VIA_WHATSAPP_TAIL.containsMatchIn(t) -> { via = OfflineCommand.Channel.WHATSAPP; t = VIA_WHATSAPP_TAIL.replace(t, "") }
+            VIA_SMS_TAIL.containsMatchIn(t) -> { via = OfflineCommand.Channel.SMS; t = VIA_SMS_TAIL.replace(t, "") }
+        }
+        WHATSAPP_LEAD.find(t)?.let { m ->
+            via = OfflineCommand.Channel.WHATSAPP
+            t = (if (m.groupValues[1].isNotEmpty()) "send a message " else "message ") + t.substring(m.range.last + 1)
+        }
+        SEND_NAME_THE_LIST.matchEntire(t)?.let { m ->
+            return (textOf(listOf(split(m.groupValues[1], ""))) as? OfflineCommand.Text)?.copy(via = via, title = m.groupValues[2].trim())
+        }
+        SEND_THE_LIST_TO_NAME.matchEntire(t)?.let { m ->
+            return (textOf(listOf(split(m.groupValues[2], ""))) as? OfflineCommand.Text)?.copy(via = via, title = m.groupValues[1].trim())
+        }
+        return (plainText(t) as? OfflineCommand.Text)?.copy(via = via)
+    }
+
+    private fun plainText(t: String): OfflineCommand? {
         TEXT_TO_NAME_SAYING.matchEntire(t)?.let { m -> return textOf(listOf(split(m.groupValues[1], m.groupValues[2]))) }
 
         // "text saying <body> to <name>": the body may itself contain " to ", so try the last one first.
@@ -182,6 +248,37 @@ object OfflineCommands {
         val usable = splits.filter { it.who.isNotEmpty() && !NOT_A_PERSON.containsMatchIn(it.who) && it.who.split(' ').size <= 5 }
         return if (usable.isEmpty()) null else OfflineCommand.Text(usable)
     }
+
+    // ------------------------------------------------------------------ nicknames
+
+    private val NICK_SAVED_AS = Regex("^(?:remember\\s+(?:that\\s+)?)?(.+?)\\s+is\\s+saved\\s+as\\s+(.+)$", I)
+    private val NICK_FOR = Regex("^(?:(?:add|set|save|make|use)\\s+)?(?:a\\s+|the\\s+)?nickname\\s+(.+?)\\s+(?:for|to|as|is)\\s+(.+)$", I)
+    private val NICK_REMEMBER_IS = Regex("^remember\\s+(?:that\\s+)?(.+?)\\s+is\\s+(.+)$", I)
+    private val NICK_BARE_IS = Regex("^(\\S+(?:\\s+\\S+)?)\\s+is\\s+(\\S+(?:\\s+\\S+){0,2})$", I)
+    private val NICK_FORGET = Regex("^(?:forget|remove|delete|drop)\\s+(?:the\\s+)?nickname\\s+(.+)$", I)
+    private val NICK_LIST = Regex("^(?:what|which|list|show|tell)(?:\\s+(?:are|me))?\\s+(?:my\\s+|the\\s+|all\\s+)*nicknames(?:\\s+(?:do\\s+)?you\\s+(?:know|have|remember))?$", I)
+    /** Starts of sentences that are statements or questions, never a nickname: "it is raining", "what is rust". */
+    private val NOT_A_NICK = Regex("^(?:it|this|that|there|here|he|she|they|we|i|you|what|who|where|when|why|how|which|today|tomorrow|now|time|everything|something|nothing)\\b", I)
+
+    private fun nick(n: String, c: String, sure: Boolean): OfflineCommand? {
+        val name = Regex("^(?:my\\s+)?", I).replaceFirst(n.trim(), "").trim()
+        val contact = cleanName(c)
+        if (name.isEmpty() || contact.isEmpty() || name.split(' ').size > 3 || NOT_A_NICK.containsMatchIn(name)) return null
+        return OfflineCommand.Nickname(name, contact, sure)
+    }
+
+    private fun nicknames(t: String): OfflineCommand? {
+        if (NICK_LIST.matches(t)) return OfflineCommand.ListNicknames
+        NICK_FORGET.matchEntire(t)?.let { return OfflineCommand.ForgetNickname(it.groupValues[1].trim()) }
+        NICK_SAVED_AS.matchEntire(t)?.let { return nick(it.groupValues[1], it.groupValues[2], sure = true) }
+        NICK_FOR.matchEntire(t)?.let { return nick(it.groupValues[1], it.groupValues[2], sure = true) }
+        NICK_REMEMBER_IS.matchEntire(t)?.let { return nick(it.groupValues[1], it.groupValues[2], sure = false) }
+        return null
+    }
+
+    /** Last resort, after every real command: "macha is karthik". Only kept if Karthik is a contact. */
+    private fun bareNickname(t: String): OfflineCommand? =
+        NICK_BARE_IS.matchEntire(t)?.let { nick(it.groupValues[1], it.groupValues[2], sure = false) }
 
     // ------------------------------------------------------------------ small device commands
 
@@ -389,4 +486,24 @@ object ContactMatcher {
         }
         return edits + (a.length - i) + (b.length - j) <= 1
     }
+}
+
+/** The user's own names for people ("macha" -> "Karthik R"), kept as one small string in Prefs. Pure. */
+object Nicknames {
+    fun parse(stored: String): Map<String, String> =
+        stored.lineSequence().mapNotNull { line ->
+            val (nick, contact) = line.split('\t').takeIf { it.size == 2 } ?: return@mapNotNull null
+            if (nick.isBlank() || contact.isBlank()) null else nick to contact
+        }.toMap(LinkedHashMap())
+
+    fun with(stored: String, nick: String, contact: String): String =
+        format(parse(stored).toMutableMap().also { it[ContactMatcher.normalize(nick)] = contact.trim() })
+
+    fun without(stored: String, nick: String): String =
+        format(parse(stored).toMutableMap().also { it.remove(ContactMatcher.normalize(nick)) })
+
+    /** The saved contact name for a spoken nickname, or null. */
+    fun resolve(stored: String, spoken: String): String? = parse(stored)[ContactMatcher.normalize(spoken)]
+
+    private fun format(m: Map<String, String>) = m.entries.joinToString("\n") { "${it.key}\t${it.value}" }
 }

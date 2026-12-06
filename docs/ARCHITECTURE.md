@@ -117,6 +117,26 @@ usual `ToolDone` / `Text` / `Done` events. The island's hold-to-ask uses `engine
 - Offline, `SpeechInput` switches to the system recogniser with `EXTRA_PREFER_OFFLINE`.
 - This supersedes "nothing calls or sends on its own" for these two commands only: the model's
   `dial` and `send_sms_draft` tools still only open the pre-filled system app.
+- Follow-ups: a `Handled` reply ending in "?" leaves a `Pending` in `OfflineRunner` for 90 s;
+  the next turn goes to `followUp` first (message body, which-contact, cancel).
+- `Nicknames` ("macha" -> contact name) live in `Settings.nicknames`; `PhoneBook.find` applies
+  them before matching.
+- `Hands.kt` (all opt-in, NOT yet verified on the OnePlus 7):
+  - `WhatsApp.send`: opens `api.whatsapp.com/send?phone=&text=` in WhatsApp and clicks its Send
+    button through the accessibility service. There is no silent API; the phone must be unlocked.
+  - `Unlocker`: wakes the phone and enters the PIN from `SecureStore` (Shizuku `input`, else the
+    lock screen's own keys via accessibility), and re-locks afterwards. `Settings.autoUnlock`.
+  - `Outbox`: SMS that failed for lack of signal, retried every minute for a day.
+
+## Wake word (`wake`)
+
+`WakeWordService` (foreground, type microphone) runs Vosk with a grammar of just
+"hey/hi/okay/hello <assistantName>". The model (`assets/model-en-us`, git-ignored) is fetched
+by the `fetchWakeModel` Gradle task before the first build. On a hit it beeps and hands over to
+`PocketTurn`: `SpeechInput` hears the request, `Assistant.send` runs it, the reply is spoken,
+`NeedsConfirmation` becomes a spoken yes/no, and a reply ending in "?" listens again. It steps
+aside while any `SpeechInput` is open (`SpeechInput.micInUse`), while TTS speaks and during
+calls. Background microphone access relies on Prism being the default assistant.
 
 ## Control center
 

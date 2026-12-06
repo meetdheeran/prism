@@ -26,6 +26,8 @@ object SecureStore {
     const val KEY_GROQ = "groq_api_key"
     const val KEY_CLAUDE = "claude_api_key"
     const val KEY_SEARCH = "search_api_key"
+    /** The lock-screen PIN, only stored when the user turns on "Unlock by itself". */
+    const val KEY_UNLOCK_PIN = "unlock_pin"
 
     private fun masterKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

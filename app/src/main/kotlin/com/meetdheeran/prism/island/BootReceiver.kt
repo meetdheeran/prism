@@ -15,6 +15,7 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val s = runBlocking { AppGraph.get(context).prefs.current() }
         runCatching { rescheduleRemindersBlocking(context) }
+        if (s.wakeWord) com.meetdheeran.prism.wake.WakeWordService.set(context, true)
         if (s.islandEnabled) ContextCompat.startForegroundService(context, Intent(context, IslandService::class.java).setAction("start"))
         if (s.controlCenterEnabled) ContextCompat.startForegroundService(context, Intent(context, ControlCenterService::class.java).setAction("start"))
         if (s.aodEnabled) ContextCompat.startForegroundService(context, Intent(context, com.meetdheeran.prism.aod.AodService::class.java).setAction("start"))

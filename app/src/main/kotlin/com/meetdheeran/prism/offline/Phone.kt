@@ -65,10 +65,15 @@ internal object PhoneBook {
                 ?: numbers.keys.first()
     }
 
-    fun find(ctx: Context, spoken: String): Lookup {
-        val digits = spoken.replace(Regex("[\\s\\-()]"), "")
-        if (DIALABLE.matches(digits)) return Lookup.Found(Person(digits, digits))
+    /**
+     * @param nicknames the user's own names for people (see [Nicknames]); tried before the address book.
+     * @param allowNumber false when only a real contact will do (saving a nickname).
+     */
+    fun find(ctx: Context, said: String, nicknames: String = "", allowNumber: Boolean = true): Lookup {
+        val digits = said.replace(Regex("[\\s\\-()]"), "")
+        if (allowNumber && DIALABLE.matches(digits)) return Lookup.Found(Person(digits, digits))
         if (!ctx.granted(Manifest.permission.READ_CONTACTS)) return Lookup.NoPermission
+        val spoken = Nicknames.resolve(nicknames, said) ?: said
 
         val entries = LinkedHashMap<Long, Entry>()
         runCatching {
@@ -214,6 +219,16 @@ internal object PhoneCalls {
         return false
     }
 
+    /** Bluetooth or wired headphones are connected; Android then sends call audio there by itself. */
+    fun headsetConnected(ctx: Context): Boolean = runCatching {
+        ctx.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type in setOf(
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+            )
+        }
+    }.getOrDefault(false)
+
     private fun findSpeaker(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
         if (depth > 40) return null
         val label = listOfNotNull(node.text, node.contentDescription).joinToString(" ")
@@ -231,13 +246,16 @@ internal object Sms {
     fun openDraft(ctx: Context, number: String, body: String): String? =
         ctx.launch(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)).putExtra("sms_body", body))
 
-    /**
-     * Sends the text and waits for the radio's verdict, so "Sent" is only said when it was.
-     * Null on success, otherwise a user-facing reason.
-     */
-    suspend fun send(ctx: Context, number: String, body: String): String? {
-        if (!ctx.granted(Manifest.permission.SEND_SMS)) return "no_permission"
-        val sms = ctx.getSystemService(SmsManager::class.java) ?: return "This phone can't send texts."
+    /** [noSignal] = worth retrying later (see [Outbox]); [error] is user-facing, null when sent. */
+    class Result(val error: String?, val noSignal: Boolean = false, val noPermission: Boolean = false) {
+        val sent get() = error == null
+    }
+
+    /** Sends the text and waits for the radio's verdict, so "Sent" is only said when it was. */
+    suspend fun send(ctx: Context, number: String, body: String): Result {
+        val noPermission = Result("I need the SMS permission to send texts. Turn it on in Prism > Permissions.", noPermission = true)
+        if (!ctx.granted(Manifest.permission.SEND_SMS)) return noPermission
+        val sms = ctx.getSystemService(SmsManager::class.java) ?: return Result("This phone can't send texts.")
         val parts = sms.divideMessage(body)
         val action = "${ctx.packageName}.SMS_SENT.${System.nanoTime()}"
         val verdict = CompletableDeferred<Int>()
@@ -256,15 +274,15 @@ internal object Sms {
             }
             sms.sendMultipartTextMessage(number, null, parts, sent, null)
             when (withTimeoutOrNull(25_000) { verdict.await() }) {
-                Activity.RESULT_OK -> null
-                null -> "The text is still trying to send; check your messages app."
-                SmsManager.RESULT_ERROR_NO_SERVICE, SmsManager.RESULT_ERROR_RADIO_OFF -> "No mobile signal, so the text wasn't sent."
-                else -> "The network refused the text, so it wasn't sent."
+                Activity.RESULT_OK -> Result(null)
+                null -> Result("The text is still trying to send; check your messages app.")
+                SmsManager.RESULT_ERROR_NO_SERVICE, SmsManager.RESULT_ERROR_RADIO_OFF -> Result("No mobile signal, so the text wasn't sent.", noSignal = true)
+                else -> Result("The network refused the text, so it wasn't sent.")
             }
         } catch (e: SecurityException) {
-            "no_permission"
+            noPermission
         } catch (e: Exception) {
-            "Couldn't send the text: ${e.message ?: e.javaClass.simpleName}"
+            Result("Couldn't send the text: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             runCatching { ctx.unregisterReceiver(receiver) }
         }

@@ -21,3 +21,6 @@ keystore.properties
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# The wake-word model is downloaded by the build (see app/build.gradle.kts).
+app/src/main/assets/model-en-us/

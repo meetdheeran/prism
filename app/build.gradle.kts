@@ -94,4 +94,43 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+
+    // Offline "Hey Prism" wake word (wake/WakeWordService). JNA is Vosk's own native bridge.
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
 }
+
+// The wake word needs Vosk's small English model (about 40 MB) inside the APK. It is too big for
+// the repo, so the first build downloads it into src/main/assets (git-ignored). Without internet
+// the build still succeeds and the app says the model is missing.
+val wakeModelDir = layout.projectDirectory.dir("src/main/assets/model-en-us")
+val fetchWakeModel by tasks.registering {
+    val url = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+    val marker = wakeModelDir.file("uuid").asFile
+    val zip = layout.buildDirectory.file("wake-model.zip").get().asFile
+    onlyIf { !marker.exists() }
+    doLast {
+        try {
+            zip.parentFile.mkdirs()
+            java.net.URI(url).toURL().openStream().use { input -> zip.outputStream().use { input.copyTo(it) } }
+        } catch (e: Exception) {
+            logger.warn("Wake-word model not downloaded (${e.message}). \"Hey Prism\" will say the model is missing; build again with internet to include it.")
+            return@doLast
+        }
+        val target = wakeModelDir.asFile
+        // The zip has one top folder (vosk-model-small-en-us-0.15/); the app wants its contents.
+        java.util.zip.ZipFile(zip).use { z ->
+            for (entry in z.entries()) {
+                val relative = entry.name.substringAfter('/', "")
+                if (relative.isEmpty() || entry.isDirectory) continue
+                val out = File(target, relative)
+                check(out.canonicalPath.startsWith(target.canonicalPath + File.separator)) { "Unexpected path in model zip: ${entry.name}" }
+                out.parentFile.mkdirs()
+                z.getInputStream(entry).use { input -> out.outputStream().use { input.copyTo(it) } }
+            }
+        }
+        // Vosk copies the model out of the APK when this id changes.
+        marker.writeText(java.util.UUID.randomUUID().toString())
+    }
+}
+tasks.named("preBuild") { dependsOn(fetchWakeModel) }

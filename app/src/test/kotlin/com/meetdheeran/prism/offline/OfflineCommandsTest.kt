@@ -128,4 +128,51 @@ class OfflineCommandsTest {
         // A short spoken word must not match by prefix into a longer, different name.
         assertEquals(emptyList<Int>(), ContactMatcher.best("al", listOf("Alexander", "Alice")))
     }
+
+    @Test fun `headphones, whatsapp and lists`() {
+        assertEquals(OfflineCommand.Call("dad", false, headset = true), parse("call dad and connect to my headphones"))
+        assertEquals(OfflineCommand.Call("dad", false, headset = true), parse("call dad on my earphones"))
+        assertEquals(OfflineCommand.Call("dad", false, headset = true), parse("call dad on bluetooth"))
+
+        val w = parse("send a text to Rahul saying hi on WhatsApp") as OfflineCommand.Text
+        assertEquals(OfflineCommand.Channel.WHATSAPP, w.via)
+        assertEquals(listOf(OfflineCommand.Text.Split("Rahul", "hi")), w.splits)
+        val w2 = parse("WhatsApp mom I'm on my way") as OfflineCommand.Text
+        assertEquals(OfflineCommand.Channel.WHATSAPP, w2.via)
+        assertTrue(OfflineCommand.Text.Split("mom", "I'm on my way") in w2.splits)
+        val w3 = parse("send a WhatsApp message to Rahul saying call me") as OfflineCommand.Text
+        assertEquals(OfflineCommand.Channel.WHATSAPP, w3.via)
+        assertEquals(listOf(OfflineCommand.Text.Split("Rahul", "call me")), w3.splits)
+        assertEquals(OfflineCommand.Channel.SMS, (parse("text Rahul saying hi by sms") as OfflineCommand.Text).via)
+        assertNull((parse("text Rahul saying hi") as OfflineCommand.Text).via)
+
+        val l = parse("hey prism send my mom the grocery list") as OfflineCommand.Text
+        assertEquals("grocery list", l.title)
+        assertEquals(listOf(OfflineCommand.Text.Split("mom", "")), l.splits)
+        val l2 = parse("send the shopping list to Rahul on whatsapp") as OfflineCommand.Text
+        assertEquals("shopping list", l2.title)
+        assertEquals(OfflineCommand.Channel.WHATSAPP, l2.via)
+        assertEquals(listOf(OfflineCommand.Text.Split("Rahul", "")), l2.splits)
+    }
+
+    @Test fun `nicknames`() {
+        assertEquals(OfflineCommand.Nickname("macha", "Karthik", true), parse("macha is saved as Karthik"))
+        assertEquals(OfflineCommand.Nickname("macha", "Karthik R", true), parse("remember that macha is saved as Karthik R"))
+        assertEquals(OfflineCommand.Nickname("bestie", "Priya", true), parse("add nickname bestie for Priya"))
+        assertEquals(OfflineCommand.Nickname("macha", "Karthik", false), parse("macha is Karthik"))
+        assertEquals(OfflineCommand.Nickname("macha", "Karthik", false), parse("remember macha is Karthik"))
+        assertEquals(OfflineCommand.ForgetNickname("macha"), parse("forget nickname macha"))
+        assertEquals(OfflineCommand.ListNicknames, parse("what nicknames do you know"))
+        assertEquals(OfflineCommand.ListNicknames, parse("list my nicknames"))
+        // Statements and questions are not nicknames.
+        listOf("what is rust", "it is raining", "who is the president", "today is monday", "this is great").forEach { assertNull(it, parse(it)) }
+    }
+
+    @Test fun `yes and no`() {
+        listOf("yes", "Yeah.", "send it", "ok", "go ahead", "yes please").forEach { assertEquals(it, true, OfflineCommands.yesNo(it)) }
+        listOf("no", "Nope", "cancel", "don't", "never mind", "no don't send it").forEach { assertEquals(it, false, OfflineCommands.yesNo(it)) }
+        assertNull(OfflineCommands.yesNo("apples and milk"))
+        assertTrue(OfflineCommands.isCancel("never mind"))
+        assertTrue(!OfflineCommands.isCancel("apples milk and bread"))
+    }
 }
