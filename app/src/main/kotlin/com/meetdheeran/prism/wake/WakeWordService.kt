@@ -28,6 +28,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import com.meetdheeran.prism.island.IslandConfirm
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -280,7 +285,26 @@ class PocketTurn(private val ctx: Context, private val graph: AppGraph, private 
         }
     }
 
+    /** Said aloud and, with the phone unlocked, shown on the island too: a spoken yes or a tap, whichever comes first. */
     private suspend fun askYesNo(question: String): Boolean {
+        // Never on a locked phone: a tap in a pocket must not send anything.
+        val locked = ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+        if (locked || !IslandConfirm.available) return hearYesNo(question)
+        return coroutineScope {
+            val tap = async { IslandConfirm.ask(question, timeoutMs = 180_000) }
+            val voice = async { hearYesNo(question) }
+            val yes = select { tap.onAwait { it }; voice.onAwait { it } }
+            if (voice.isActive) {
+                voice.cancelAndJoin()
+                mic.cancel()
+                graph.speechOutput.stop()
+            }
+            tap.cancel()
+            yes
+        }
+    }
+
+    private suspend fun hearYesNo(question: String): Boolean {
         speak(question.replace("\n\n", ". ") + ". Say yes or no.")
         repeat(2) { attempt ->
             val answer = listen()?.let { OfflineCommands.yesNo(it) }

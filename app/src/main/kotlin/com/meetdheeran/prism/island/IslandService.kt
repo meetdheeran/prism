@@ -58,6 +58,16 @@ import com.meetdheeran.prism.agent.Agent
 import com.meetdheeran.prism.agent.AgentAccessibilityService
 import com.meetdheeran.prism.ui.siri.Phase
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.ensureActive
+import android.app.KeyguardManager
+import android.app.RemoteInput
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.telecom.TelecomManager
+import com.meetdheeran.prism.offline.PhoneCalls
 import kotlinx.coroutines.launch
 
 data class BatteryInfo(val percent: Int = -1, val charging: Boolean = false)
@@ -91,9 +101,9 @@ data class Ask(
     val doneAt: Long = 0L,
 )
 
-/** A 3-second pop: low battery, Wi-Fi or Bluetooth connected. */
+/** A 3-second pop: low battery, Wi-Fi or Bluetooth connected, a new sound mode. */
 data class IslandEvent(val kind: Kind, val text: String, val at: Long) {
-    enum class Kind { BATTERY_LOW, WIFI, BLUETOOTH }
+    enum class Kind { BATTERY_LOW, WIFI, BLUETOOTH, SILENT, VIBRATE, RING, DND }
 }
 
 /** What the island is showing. One "focus" at a time, priority: call > charging bloom > timer/nav > media. */
@@ -109,6 +119,16 @@ data class IslandState(
     val chargingLive: Boolean = false,
     /** A question asked by holding the island (see [Ask]). */
     val ask: Ask? = null,
+    /** The call, timer or navigation whose card is open (its key). */
+    val openKey: String? = null,
+    val call: CallUi = CallUi(),
+    /** A message being answered in the island (see [Reply]). */
+    val reply: Reply? = null,
+    /** Holding a message peek answers it (the setting). */
+    val canReply: Boolean = true,
+    /** A yes/no question that must be answered before something is sent. */
+    val confirm: IslandConfirm.Question? = null,
+    val dots: Dots = Dots(),
     val battery: BatteryInfo = BatteryInfo(),
     /** elapsedRealtime when the cable went in; the bloom shows for 3 s after. */
     val chargedAt: Long = 0L,
@@ -164,8 +184,8 @@ data class IslandState(
     val showFace: Boolean get() = face != FaceScan.OFF &&
         SystemClock.elapsedRealtime() - faceAt < (if (face == FaceScan.SCANNING) 12_000 else 1_400)
     /** Cards that close when you tap anywhere else on the screen. */
-    val wantsOutsideTaps: Boolean get() = expanded || showAgentResult || (agentPanel && agent.running) || ask != null
-    val hasContent: Boolean get() = (notch && !landscape) || ask != null || activities.isNotEmpty() || chargingLive || showFace || showUnlock || agent.running || showAgentResult || alwaysOn || media != null || activity != null || showChargeBloom || showEvent || showPeek || showAi
+    val wantsOutsideTaps: Boolean get() = expanded || showAgentResult || (agentPanel && agent.running) || ask != null || openKey != null || reply != null
+    val hasContent: Boolean get() = (notch && !landscape) || ask != null || reply != null || confirm != null || dots.camera || dots.mic || activities.isNotEmpty() || chargingLive || showFace || showUnlock || agent.running || showAgentResult || alwaysOn || media != null || activity != null || showChargeBloom || showEvent || showPeek || showAi
 }
 
 /** Battery broadcasts as flows. */
@@ -218,6 +238,7 @@ class IslandService : Service() {
     private var watchingOutside = false
     private var btReceiver: BroadcastReceiver? = null
     private var collapseJob: Job? = null
+    private var sensors: SensorWatch? = null
     private var showing = false
     /** The island is in Prism's accessibility service's window, in the notch (see [IslandState.notch]). */
     private var inNotch = false
@@ -233,6 +254,26 @@ class IslandService : Service() {
         MediaWatcher.start(this)
         val graph = AppGraph.get(this)
         val ch = charging!!
+        sensors = SensorWatch(this, scope) { kind, text ->
+            scope.launch { if (graph.prefs.current().islandModePops) events.value = IslandEvent(kind, text, SystemClock.elapsedRealtime()) }
+        }.also { w ->
+            w.start()
+            scope.launch {
+                combine(w.dots, graph.prefs.settings) { d, s -> if (s.islandDots) d else Dots() }.distinctUntilChanged().collect { d ->
+                    state.value = state.value.copy(dots = d)
+                    sync()
+                }
+            }
+        }
+        IslandConfirm.available = true
+        scope.launch {
+            IslandConfirm.question.collect { q ->
+                state.value = state.value.copy(confirm = q)
+                if (q != null) Haptics.click(this@IslandService)
+                sync()
+                refreshOutsideWatch()
+            }
+        }
         // Low battery: one pop when crossing 15% while unplugged.
         scope.launch {
             var wasLow = false
@@ -257,6 +298,15 @@ class IslandService : Service() {
                 @Suppress("DEPRECATION") val dev = i.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
                 val name = runCatching { dev?.name }.getOrNull().orEmpty()
                 events.value = IslandEvent(IslandEvent.Kind.BLUETOOTH, if (name.isBlank()) "Bluetooth connected" else "Connected \u00B7 $name", SystemClock.elapsedRealtime())
+            }
+        }
+        // A call Prism muted is over: the microphone goes back on, or the next call would start silent.
+        scope.launch {
+            PrismNotificationListener.activities.collect { acts ->
+                if (mutedByUs && acts.none { it.kind == LiveActivity.Kind.CALL }) {
+                    mutedByUs = false
+                    runCatching { getSystemService(AudioManager::class.java).isMicrophoneMute = false }
+                }
             }
         }
         scope.launch { PrismNotificationListener.peek.collect { peeks.value = it to SystemClock.elapsedRealtime() } }
@@ -321,6 +371,7 @@ class IslandService : Service() {
                     style = s.islandStyle,
                     alwaysOn = s.islandShowAssistant,
                     split = s.islandSplit,
+                    canReply = s.islandReply,
                 ) to s
             }.combine(events) { (st, s), ev -> st.copy(event = ev, lensBitmap = state.value.lensBitmap, lensRect = state.value.lensRect) to s }
             .combine(peeks) { (st, s), (item, at) -> (if (s.islandShowNotifications) st.copy(peek = item, peekAt = at) else st) to s }
@@ -328,7 +379,8 @@ class IslandService : Service() {
                 // The system session draws its own island panel; don't stack a second pill under it.
                 (if (s.islandShowAssistant && !ai.sessionOpen) st.copy(ai = ai.phase, aiLevel = ai.level) else st) to s.islandOffsetDp
             }.combine(Agent.state) { (st, off), agent -> st.copy(agent = agent) to off }
-            .collect { (next, offsetDp) ->
+            // Latest: a pop's wait below must not hold back what happens meanwhile (a call ending, the agent asking).
+            .collectLatest { (next, offsetDp) ->
                 val newOffset = (offsetDp * resources.displayMetrics.density).toInt()
                 val offsetChanged = newOffset != offsetPx
                 offsetPx = newOffset
@@ -342,6 +394,11 @@ class IslandService : Service() {
                     landscape = state.value.landscape,
                     focusKey = state.value.focusKey,
                     ask = state.value.ask,
+                    openKey = state.value.openKey?.takeIf { k -> next.activities.any { it.key == k } },
+                    call = state.value.call,
+                    reply = state.value.reply,
+                    confirm = state.value.confirm,
+                    dots = state.value.dots,
                 )
                 if (offsetChanged && showing && !inNotch) { host?.update(params(state.value.wantsOutsideTaps)); watchingOutside = state.value.wantsOutsideTaps }
                 sync()
@@ -453,10 +510,232 @@ class IslandService : Service() {
                     packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { startActivity(it) }
                 }
                 "charge" -> startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                else -> s.activities.firstOrNull { it.key == key }?.contentIntent?.send()
+                else -> s.activities.firstOrNull { it.key == key }?.contentIntent?.press(this)
             }
         }
         if (s.expanded) setExpanded(false)
+        if (s.openKey != null) closeLive()
+    }
+
+    // ------------------------------------------------------------ cards: calls, timers, navigation
+
+    private var liveJob: Job? = null
+    private var liveWatch: Job? = null
+    /** Prism muted the microphone itself (rather than through the call app), so it has to give it back. */
+    private var mutedByUs = false
+
+    private val cards = object : IslandCardActions {
+        override fun hangUp(a: LiveActivity) = pressCall(a) { hangUpCall(a) }
+        override fun answer(a: LiveActivity) = pressCall(a) { answerCall(a) }
+        override fun mute(a: LiveActivity) = pressCall(a) { muteCall(a) }
+        override fun speaker(a: LiveActivity) = pressCall(a) { speakerCall(a) }
+        override fun press(a: LiveActivity, action: NoteAction) {
+            action.intent.press(this@IslandService)
+            keepLive()
+        }
+        override fun closeLive() = this@IslandService.closeLive()
+        override fun output(np: NowPlaying) = openOutputs(np)
+        override fun reply(n: ShadeItem) = startReply(n)
+        override fun replyWith(text: String) = sendReply(text, spoken = false)
+        override fun replySpeak() = listenReply()
+        override fun replySend() { state.value.reply?.let { sendReply(it.text, spoken = true) } }
+        override fun replyClose() = endReply()
+        override fun confirm(q: IslandConfirm.Question, yes: Boolean) = IslandConfirm.answer(q, yes)
+    }
+
+    /** Tap a call, a timer or the route: its card opens. Downloads have no card, so they open their app. */
+    private fun tapLive(a: LiveActivity) {
+        if (a.kind == LiveActivity.Kind.PROGRESS) { a.contentIntent?.press(this); return }
+        if (state.value.openKey == a.key) { closeLive(); return }
+        state.value = state.value.copy(openKey = a.key, focusKey = a.key, call = readCall(a, CallUi()))
+        refreshOutsideWatch()
+        keepLive()
+        liveWatch?.cancel()
+        if (a.kind == LiveActivity.Kind.CALL) liveWatch = scope.launch {
+            // The call can be answered, muted or moved to the speaker elsewhere too: show what's true.
+            while (true) {
+                delay(500)
+                val now = state.value.activities.firstOrNull { it.key == a.key } ?: break
+                state.value = state.value.copy(call = readCall(now, state.value.call))
+            }
+        }
+    }
+
+    /** The card closes by itself after a while; each button pressed on it starts that over. */
+    private fun keepLive() {
+        liveJob?.cancel()
+        liveJob = scope.launch { delay(8_000); closeLive() }
+    }
+
+    private fun closeLive() {
+        liveJob?.cancel()
+        liveWatch?.cancel()
+        state.value = state.value.copy(openKey = null)
+        refreshOutsideWatch()
+    }
+
+    private fun readCall(a: LiveActivity, was: CallUi): CallUi {
+        val am = getSystemService(AudioManager::class.java)
+        val titles = a.actions.map { it.title }
+        @Suppress("DEPRECATION")
+        return was.copy(
+            // An answer button is only there while it rings.
+            ringing = CallButtons.answer(titles) >= 0 || am.mode == AudioManager.MODE_RINGTONE,
+            muted = am.isMicrophoneMute,
+            speaker = am.isSpeakerphoneOn,
+        )
+    }
+
+    /** Runs one call button; what it returns (null: fine) is why it didn't work, shown on the card. */
+    private fun pressCall(a: LiveActivity, action: suspend () -> String?) {
+        keepLive()
+        scope.launch {
+            val note = action().orEmpty()
+            state.value = state.value.copy(call = readCall(a, state.value.call).copy(note = note))
+        }
+    }
+
+    private fun LiveActivity.pressOwn(index: Int): Boolean = actions.getOrNull(index)?.intent?.press(this@IslandService) == true
+
+    /** The phone's own call, not one in WhatsApp or the like: the only kind Android's phone service can answer or end. */
+    private fun LiveActivity.isPhoneCall(): Boolean {
+        val dialer = getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+        return packageName == dialer || listOf("dialer", "incallui", "telecom", "android.phone").any { packageName.contains(it) }
+    }
+
+    private fun hangUpCall(a: LiveActivity): String? {
+        if (a.pressOwn(CallButtons.hangUp(a.actions.map { it.title }))) return null
+        if (!a.isPhoneCall()) return "Pull down to end it in the app"
+        return when (PhoneCalls.hangUp(this)) {
+            true -> null
+            false -> "Couldn't end the call"
+            null -> "Turn on Phone in Prism > Permissions"
+        }
+    }
+
+    private fun answerCall(a: LiveActivity): String? {
+        if (a.pressOwn(CallButtons.answer(a.actions.map { it.title }))) return null
+        if (!a.isPhoneCall()) return "Pull down to answer in the app"
+        return when (PhoneCalls.answer(this)) {
+            true -> null
+            false -> "Couldn't answer"
+            null -> "Turn on Phone in Prism > Permissions"
+        }
+    }
+
+    private suspend fun muteCall(a: LiveActivity): String? {
+        if (a.pressOwn(CallButtons.mute(a.actions.map { it.title }))) return null
+        val am = getSystemService(AudioManager::class.java)
+        val want = !am.isMicrophoneMute
+        runCatching { am.isMicrophoneMute = want }
+        delay(250)
+        // Say it's muted only if it is: some phones leave this to their own dialer.
+        if (am.isMicrophoneMute != want) return "This phone only mutes from the call screen"
+        mutedByUs = want
+        return null
+    }
+
+    private suspend fun speakerCall(a: LiveActivity): String? {
+        if (a.pressOwn(CallButtons.speaker(a.actions.map { it.title }))) return null
+        @Suppress("DEPRECATION")
+        val on = getSystemService(AudioManager::class.java).isSpeakerphoneOn
+        return when (PhoneCalls.setSpeaker(this, !on)) {
+            PhoneCalls.SpeakerResult.DONE, PhoneCalls.SpeakerResult.ALREADY -> null
+            PhoneCalls.SpeakerResult.NO_CALL -> "No call right now"
+            PhoneCalls.SpeakerResult.NEEDS_ACCESSIBILITY -> "Open the call screen, then try again"
+        }
+    }
+
+    /** Where the music plays: Android's own output picker (phone, headphones, speakers), else the Bluetooth page. */
+    private fun openOutputs(np: NowPlaying) {
+        setExpanded(false)
+        val shown = Build.VERSION.SDK_INT >= 34 && runCatching { android.media.MediaRouter2.getInstance(this).showSystemOutputSwitcher() }.getOrDefault(false)
+        if (shown) return
+        val pick = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG").setPackage("com.android.systemui").putExtra("package_name", np.packageName)
+        if (packageManager.queryBroadcastReceivers(pick, 0).isNotEmpty() && runCatching { sendBroadcast(pick) }.isSuccess) return
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    // ------------------------------------------------------------ answering a message
+
+    private var replyJob: Job? = null
+    private var replyWatch: Job? = null
+
+    private fun isLocked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    /** Hold a message peek: its card, with quick replies and a microphone. Not on a locked phone. */
+    private fun startReply(n: ShadeItem) {
+        if (n.reply == null || isLocked()) return
+        peeks.value = null to 0L
+        Haptics.click(this)
+        setReply(Reply(n), closeAfter = 20_000)
+    }
+
+    /** Shows [r]; it goes away by itself after [closeAfter] ms (0: stays while it's working). */
+    private fun setReply(r: Reply?, closeAfter: Long = 0) {
+        replyJob?.cancel()
+        state.value = state.value.copy(reply = r, peek = if (r != null) null else state.value.peek)
+        sync()
+        refreshOutsideWatch()
+        if (r != null && closeAfter > 0) replyJob = scope.launch { delay(closeAfter); endReply() }
+    }
+
+    private fun listenReply() {
+        val r = state.value.reply ?: return
+        val mic = speech ?: SpeechInput(this).also { speech = it }
+        if (!mic.hasMicPermission()) { setReply(r.copy(phase = Reply.Phase.FAILED, text = "Turn on Microphone in Prism > Permissions"), closeAfter = 6_000); return }
+        AppGraph.get(this).speechOutput.stop()
+        setReply(r.copy(phase = Reply.Phase.LISTENING, text = "", level = 0f))
+        scope.launch {
+            val st = AppGraph.get(this@IslandService).prefs.current()
+            if (state.value.reply?.phase != Reply.Phase.LISTENING) return@launch
+            mic.start(
+                st.voiceInput,
+                onFinal = { text ->
+                    replyWatch?.cancel()
+                    state.value.reply?.let { now ->
+                        if (text.isBlank()) setReply(now.copy(phase = Reply.Phase.CHOOSE, text = ""), closeAfter = 20_000)
+                        else setReply(now.copy(phase = Reply.Phase.REVIEW, text = text.trim()), closeAfter = 30_000)
+                    }
+                },
+                transcribe = transcriber(st),
+            )
+            replyWatch?.cancel()
+            replyWatch = scope.launch {
+                mic.state.collect { sp ->
+                    val now = state.value.reply ?: return@collect
+                    if (now.phase != Reply.Phase.LISTENING && now.phase != Reply.Phase.WORKING) return@collect
+                    when (sp) {
+                        is SpeechState.Listening -> setReply(now.copy(phase = Reply.Phase.LISTENING, text = sp.partial, level = sp.level))
+                        is SpeechState.Processing -> setReply(now.copy(phase = Reply.Phase.WORKING))
+                        is SpeechState.Error -> setReply(now.copy(phase = Reply.Phase.FAILED, text = sp.message), closeAfter = 6_000)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    /** Puts [text] in the notification's own reply box and presses send; the app does the sending. */
+    private fun sendReply(text: String, spoken: Boolean) {
+        val r = state.value.reply ?: return
+        if (text.isBlank() || r.phase == Reply.Phase.SENT) return
+        // The chat may have moved on since the peek; its latest notification has the live button.
+        val to = PrismNotificationListener.shadeItems.value.firstOrNull { it.key == r.item.key }?.reply ?: r.item.reply ?: return
+        val fill = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        RemoteInput.addResultsToIntent(to.inputs, fill, Bundle().apply { to.inputs.filter { it.allowFreeFormInput }.forEach { putCharSequence(it.resultKey, text) } })
+        RemoteInput.setResultsSource(fill, if (spoken) RemoteInput.SOURCE_FREE_FORM_INPUT else RemoteInput.SOURCE_CHOICE)
+        if (to.intent.press(this, fill)) {
+            Haptics.click(this)
+            setReply(r.copy(phase = Reply.Phase.SENT, text = text), closeAfter = 1_600)
+        } else setReply(r.copy(phase = Reply.Phase.FAILED, text = "That message is gone, so nothing was sent"), closeAfter = 6_000)
+    }
+
+    private fun endReply() {
+        val phase = state.value.reply?.phase
+        replyWatch?.cancel()
+        if (phase == Reply.Phase.LISTENING || phase == Reply.Phase.WORKING) speech?.cancel()
+        setReply(null)
     }
 
     private fun sync() {
@@ -540,8 +819,9 @@ class IslandService : Service() {
                             onAskMore = { askMore() },
                             onToggleExpand = { setExpanded(!st.expanded) },
                             onAssistant = { holdIsland() },
-                            onActivityTap = { a -> runCatching { a.contentIntent?.send() } },
-                            onPeekTap = { n -> runCatching { n.contentIntent?.send() } },
+                            onActivityTap = { a -> tapLive(a) },
+                            onPeekTap = { n -> n.contentIntent?.press(this@IslandService) },
+                            cards = cards,
                             onAgentStop = { setAgentPanel(false); Agent.stop() },
                             onAgentAnswer = { allow -> Agent.answer(allow) },
                             onAgentTap = { setAgentPanel(!state.value.agentPanel) },
@@ -564,7 +844,9 @@ class IslandService : Service() {
     private fun outsideTap() {
         val s = state.value
         when {
+            s.reply != null -> endReply()
             s.ask != null -> endAsk()
+            s.openKey != null -> closeLive()
             s.showAgentResult -> Agent.dismissResult()
             s.agentPanel -> setAgentPanel(false)
             s.expanded -> setExpanded(false)
@@ -637,8 +919,17 @@ class IslandService : Service() {
         }
     }
 
+    /** The cloud speech-to-text the person chose, or null for Android's own recogniser. */
+    private fun transcriber(st: Settings): (suspend (ByteArray) -> Result<String>?)? = if (st.voiceInput == VoiceInputMode.SYSTEM) null else { wav ->
+        val p = if (st.voiceInput == VoiceInputMode.GROQ_WHISPER) Providers.groq() else Providers.gemini()
+        val key = Providers.apiKey(this, p.provider)
+        if (key == null) Result.failure(IllegalStateException(Providers.missingKeyMessage(p.provider))) else p.transcribe(key, wav)
+    }
+
     private fun ask(st: Settings, mic: SpeechInput) {
         askJob?.cancel()
+        if (state.value.reply != null) endReply()
+        if (state.value.openKey != null) closeLive()
         AppGraph.get(this).speechOutput.stop()
         setExpanded(false)
         setAsk(Ask())
@@ -655,12 +946,7 @@ class IslandService : Service() {
                 }
             }
         }
-        val transcriber: (suspend (ByteArray) -> Result<String>?)? = if (st.voiceInput == VoiceInputMode.SYSTEM) null else { wav ->
-            val p = if (st.voiceInput == VoiceInputMode.GROQ_WHISPER) Providers.groq() else Providers.gemini()
-            val key = Providers.apiKey(this, p.provider)
-            if (key == null) Result.failure(IllegalStateException(Providers.missingKeyMessage(p.provider))) else p.transcribe(key, wav)
-        }
-        mic.start(st.voiceInput, onFinal = { text -> if (text.isBlank()) endAsk() else answer(text, st) }, transcribe = transcriber)
+        mic.start(st.voiceInput, onFinal = { text -> if (text.isBlank()) endAsk() else answer(text, st) }, transcribe = transcriber(st))
     }
 
     /** The short answer, streamed into the island as it comes, then read out if spoken replies are on. */
@@ -670,7 +956,12 @@ class IslandService : Service() {
         askJob = scope.launch {
             val graph = AppGraph.get(this@IslandService)
             // "Call dad", "speaker", "text Rahul ...": done on the phone, no model, no connection.
-            runCatching { graph.engine.offlineQuick(question) }.getOrNull()?.let { done ->
+            // A text asks "Send this to Mom?" right here; on a locked phone it only becomes a draft.
+            val confirm: (suspend (String) -> Boolean)? = if (isLocked()) null else { q -> IslandConfirm.ask(q) }
+            val quick = runCatching { graph.engine.offlineQuick(question, confirm) }.getOrNull()
+            // Closed while it was working: stay closed.
+            ensureActive()
+            quick?.let { done ->
                 finishAsk(Ask(question = question, answer = done.reply, phase = Phase.Idle))
                 if (done.speak && st.speakReplies) graph.speechOutput.speak(SpeechOutput.stripMarkdown(done.reply))
                 return@launch
@@ -682,6 +973,7 @@ class IslandService : Service() {
                     setAsk(Ask(question = question, answer = text.toString(), phase = Phase.Speaking))
                 }
             }.exceptionOrNull()
+            ensureActive()
             val reply = if (failed != null) failed.message ?: "Couldn't answer that" else text.toString().trim()
             finishAsk(Ask(question = question, answer = reply, phase = Phase.Idle, error = failed != null))
             if (failed == null && st.speakReplies && reply.isNotBlank()) graph.speechOutput.speak(SpeechOutput.stripMarkdown(reply))
@@ -732,6 +1024,9 @@ class IslandService : Service() {
         hide()
         host?.destroy()
         charging?.stop()
+        sensors?.stop()
+        IslandConfirm.available = false
+        if (mutedByUs) runCatching { getSystemService(AudioManager::class.java).isMicrophoneMute = false }
         wifiCallback?.let { runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         btReceiver?.let { runCatching { unregisterReceiver(it) } }
         unlockReceiver?.let { runCatching { unregisterReceiver(it) } }

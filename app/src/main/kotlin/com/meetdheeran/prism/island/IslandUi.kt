@@ -67,6 +67,10 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -145,7 +149,7 @@ import com.meetdheeran.prism.ui.siri.Phase
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Unit = {}, onOpen: (String) -> Unit = {}, onAskClose: () -> Unit = {}, onAskMore: () -> Unit = {}, onToggleExpand: () -> Unit, onAssistant: () -> Unit, onActivityTap: (LiveActivity) -> Unit, onPeekTap: (ShadeItem) -> Unit = {}, onAgentStop: () -> Unit = {}, onAgentAnswer: (Boolean) -> Unit = {}, onAgentTap: () -> Unit = {}, onAgentResultTap: () -> Unit = {}, onHitArea: (androidx.compose.ui.geometry.Rect) -> Unit = {}, onPeekDismiss: () -> Unit = {}) {
+fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Unit = {}, onOpen: (String) -> Unit = {}, onAskClose: () -> Unit = {}, onAskMore: () -> Unit = {}, onToggleExpand: () -> Unit, onAssistant: () -> Unit, onActivityTap: (LiveActivity) -> Unit, onPeekTap: (ShadeItem) -> Unit = {}, onAgentStop: () -> Unit = {}, onAgentAnswer: (Boolean) -> Unit = {}, onAgentTap: () -> Unit = {}, onAgentResultTap: () -> Unit = {}, onHitArea: (androidx.compose.ui.geometry.Rect) -> Unit = {}, onPeekDismiss: () -> Unit = {}, cards: IslandCardActions = IslandCardActions.None) {
     val backdrop = rememberBackdropState()
     // Everything live at once (HyperOS-style): one shows in the island, up to two more wait in bubbles beside it;
     // swipe the island sideways to switch, pull it down to open that app.
@@ -160,9 +164,12 @@ fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Un
     val act = (current as? Live.Act)?.a
     val mode = when {
         state.agent.confirm != null -> Mode.AGENT_CONFIRM
+        state.confirm != null -> Mode.CONFIRM
+        state.reply != null -> Mode.REPLY
         state.showFace -> Mode.FACE
         state.showUnlock -> Mode.UNLOCK
         state.ask != null -> Mode.ASK
+        state.openKey != null && act?.key == state.openKey -> Mode.LIVE_CARD
         state.expanded && state.media != null -> Mode.EXPANDED
         state.agent.running && state.agentPanel -> Mode.AGENT_PANEL
         state.agent.running -> Mode.AGENT
@@ -188,13 +195,18 @@ fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Un
     // pops (a face scan, a peek, an event, cards) show under it, the tab growing down out of the notch.
     val cam = if (tab) state.cutHeightDp.dp else 0.dp
     val askLines = state.ask?.answer.orEmpty().let { r -> if (r.isEmpty()) 0 else r.lines().sumOf { 1 + it.length / 36 } }.coerceIn(0, 7)
-    fun under(m: Mode) = tab && !(m == Mode.EMPTY || m == Mode.MEDIA || m == Mode.CALL || m == Mode.ACTIVITY || m == Mode.PROGRESS || m == Mode.CHARGE_LIVE)
+    /** Sits either side of the camera, within the status bar. */
+    fun beside(m: Mode) = m == Mode.EMPTY || m == Mode.MEDIA || m == Mode.CALL || m == Mode.ACTIVITY || m == Mode.PROGRESS || m == Mode.CHARGE_LIVE
+    fun under(m: Mode) = tab && !beside(m)
     /** How big the island is when it shows [m]; each look is also laid out at this size (see [PillBody]). */
     fun sizeOf(m: Mode) = DpSize(
-        when (m) { Mode.EMPTY -> base; Mode.MEDIA -> base + 64.dp; Mode.CHARGING -> base + 150.dp; Mode.CHARGE_LIVE -> base + 100.dp; Mode.PROGRESS -> base + 120.dp; Mode.EVENT -> base + 124.dp; Mode.CALL, Mode.ACTIVITY -> base + 100.dp; Mode.AI -> base + 116.dp; Mode.PEEK -> 340.dp; Mode.AGENT -> base + 150.dp; Mode.UNLOCK, Mode.FACE -> base + 12.dp; Mode.EXPANDED -> 360.dp; Mode.AGENT_CONFIRM, Mode.AGENT_PANEL, Mode.AGENT_RESULT -> 348.dp; Mode.ASK -> 320.dp },
+        when (m) { Mode.EMPTY -> base; Mode.MEDIA -> base + 64.dp; Mode.CHARGING -> base + 150.dp; Mode.CHARGE_LIVE -> base + 100.dp; Mode.PROGRESS -> base + 120.dp; Mode.EVENT -> base + 124.dp; Mode.CALL, Mode.ACTIVITY -> base + 100.dp; Mode.AI -> base + 116.dp; Mode.PEEK -> 340.dp; Mode.AGENT -> base + 150.dp; Mode.UNLOCK, Mode.FACE -> base + 12.dp; Mode.EXPANDED -> 360.dp; Mode.AGENT_CONFIRM, Mode.AGENT_PANEL, Mode.AGENT_RESULT -> 348.dp; Mode.ASK -> 320.dp; Mode.LIVE_CARD, Mode.REPLY, Mode.CONFIRM -> 348.dp },
         when (m) {
             Mode.ASK -> cam + (if (askLines == 0) 46.dp else 64.dp + 20.dp * askLines)
             Mode.EXPANDED -> 86.dp + cam
+            Mode.LIVE_CARD -> (act?.let { liveCardHeight(it, state.call) } ?: 88.dp) + cam
+            Mode.REPLY -> (state.reply?.let { replyCardHeight(it) } ?: 92.dp) + cam
+            Mode.CONFIRM -> (state.confirm?.let { confirmCardHeight(it) } ?: 116.dp) + cam
             Mode.AGENT_CONFIRM -> 158.dp + cam
             Mode.AGENT_PANEL -> 176.dp + cam
             Mode.AGENT_RESULT -> 74.dp + 22.dp * resultLines + cam
@@ -213,8 +225,11 @@ fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Un
     LaunchedEffect(drip) { if (drip.value < 1f) drip.animateTo(1f, tween(DRIP_MS, easing = LinearEasing)) }
     val lastLook = remember { arrayOf(Mode.EMPTY) }
     if (!dripMode) lastLook[0] = mode
-    val target = sizeOf(if (dripMode && drip.value < DRIP_FALL) lastLook[0] else mode)
-    val targetW = target.width
+    val look = if (dripMode && drip.value < DRIP_FALL) lastLook[0] else mode
+    val target = sizeOf(look)
+    // Room for the camera / microphone dots at the right end, and as much on the left to stay centred on the camera.
+    val dotted = state.dots.any && beside(look)
+    val targetW = target.width + if (dotted) DOT_ROOM * 2 else 0.dp
     val targetH = target.height
     val islandSpring = spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.66f, stiffness = 380f * Appearance.islandSpeed * Appearance.islandSpeed)
     val w by animateDpAsState(targetW, islandSpring, label = "w")
@@ -234,7 +249,7 @@ fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Un
     // Room for the falling drop below the island while it drips.
     val spanH = maxOf(hold[1].dp, if (dripMode && drip.value < 1f) cam + 44.dp else 0.dp)
     val dx = (spanW - w) / 2
-    val big = mode == Mode.EXPANDED || mode == Mode.AGENT_CONFIRM || mode == Mode.AGENT_PANEL || mode == Mode.AGENT_RESULT || mode == Mode.ASK
+    val big = mode in CARDS
     val corner by animateDpAsState(when { big -> 32.dp; mode == Mode.UNLOCK || mode == Mode.FACE -> 26.dp; else -> baseH / 2 }, islandSpring, label = "corner")
     // The tab is flush with the screen's top edge: square on top, rounded below.
     val shape = if (tab) RoundedCornerShape(0.dp, 0.dp, corner, corner) else RoundedCornerShape(corner)
@@ -282,7 +297,7 @@ fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Un
     // and then snaps. While a pop shows (a peek, an event, the assistant), the live things all wait as bubbles.
     val bubbles: List<Live> = when {
         !state.split -> emptyList()
-        mode == Mode.EXPANDED || mode == Mode.EMPTY || mode == Mode.AGENT_CONFIRM || mode == Mode.AGENT_PANEL || mode == Mode.AGENT_RESULT || mode == Mode.UNLOCK || mode == Mode.FACE || mode == Mode.ASK -> emptyList()
+        big || mode == Mode.EMPTY || mode == Mode.UNLOCK || mode == Mode.FACE -> emptyList()
         mode == Mode.MEDIA || mode == Mode.CALL || mode == Mode.ACTIVITY || mode == Mode.PROGRESS || mode == Mode.CHARGE_LIVE -> items.filter { it != current }.take(2)
         else -> items.take(2)
     }
@@ -404,7 +419,10 @@ fun IslandUi(state: IslandState, onTap: () -> Unit = {}, onFocus: (String) -> Un
                 }
             }
             Box(Modifier.offset(x = side + dx)) {
-                PillBody(state, mode, act, current?.key, items.map { it.key }, w, h, { m -> sizeOf(m) }, { m -> if (under(m)) cam else 0.dp }, open, cam, tint, shape, lensMode, lensRegistry, radiusPx, fallback, backdrop, splitting, onTap, onFocus, onOpen, onAskClose, onAskMore, onToggleExpand, onAssistant, onActivityTap, onPeekTap, onAgentStop, onAgentAnswer, onAgentTap, onAgentResultTap, onPeekDismiss)
+                PillBody(state, mode, act, current?.key, items.map { it.key }, w, h, { m -> sizeOf(m) }, { m -> if (under(m)) cam else 0.dp }, open, cam, tint, shape, lensMode, lensRegistry, radiusPx, fallback, backdrop, splitting, onTap, onFocus, onOpen, onAskClose, onAskMore, onToggleExpand, onAssistant, onActivityTap, onPeekTap, onAgentStop, onAgentAnswer, onAgentTap, onAgentResultTap, onPeekDismiss, cards)
+            }
+            if (dotted) {
+                Box(Modifier.offset(x = side + dx + w - DOT_ROOM - 4.dp).size(DOT_ROOM, h), contentAlignment = Alignment.Center) { DotRow(state.dots) }
             }
             // Glyph flash: when a notification lands (or the cable goes in), a light runs once around the island's
             // edge — down one side, along the bottom, up the other in the notch.
@@ -558,8 +576,11 @@ private fun PillBody(
     backdrop: com.meetdheeran.prism.ui.glass.BackdropState, bare: Boolean,
     onTap: () -> Unit, onFocus: (String) -> Unit, onOpen: (String) -> Unit, onAskClose: () -> Unit, onAskMore: () -> Unit, onToggleExpand: () -> Unit, onAssistant: () -> Unit, onActivityTap: (LiveActivity) -> Unit, onPeekTap: (ShadeItem) -> Unit,
     onAgentStop: () -> Unit, onAgentAnswer: (Boolean) -> Unit, onAgentTap: () -> Unit, onAgentResultTap: () -> Unit,
-    onPeekDismiss: () -> Unit,
+    onPeekDismiss: () -> Unit, cards: IslandCardActions,
 ) {
+    // The gestures below outlive a recomposition: they read what's showing now, not when they started.
+    val now by rememberUpdatedState(state)
+    val actNow by rememberUpdatedState(act)
     val tapScope = rememberCoroutineScope()
     val tapClock = remember { longArrayOf(0L) }
     val pendingTap = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
@@ -599,13 +620,16 @@ private fun PillBody(
                             if (pulled > 36.dp.toPx()) {
                                 when (mode) {
                                     Mode.ASK -> onAskMore()
-                                    Mode.PEEK -> state.peek?.let(onPeekTap)
+                                    Mode.PEEK -> now.peek?.let(onPeekTap)
+                                    Mode.CONFIRM -> Unit
+                                    Mode.REPLY -> now.reply?.let { onPeekTap(it.item); cards.replyClose() }
                                     else -> currentKey?.let(onOpen)
                                 }
                             } else if (pulled < -24.dp.toPx() && mode == Mode.PEEK) {
                                 // Push a notification back up into the notch: it's put away.
                                 onPeekDismiss()
-                            }
+                            } else if (pulled < -24.dp.toPx() && mode == Mode.REPLY) cards.replyClose()
+                            else if (pulled < -24.dp.toPx() && mode == Mode.LIVE_CARD) cards.closeLive()
                         },
                     ) { change, dy -> change.consume(); pulled += dy }
                 }
@@ -622,7 +646,7 @@ private fun PillBody(
                                 val skip = abs(dx) > 48.dp.toPx()
                                 if (skip) { if (dx < 0) MediaWatcher.next() else MediaWatcher.previous() }
                                 tapScope.launch { MusicSwipe.settle(skip, dx < 0, 70.dp.toPx()) }
-                            } else if (keys.size > 1 && abs(dx) > 32.dp.toPx()) {
+                            } else if (mode !in CARDS && keys.size > 1 && abs(dx) > 32.dp.toPx()) {
                                 val i = keys.indexOf(currentKey).coerceAtLeast(0)
                                 onFocus(keys[(i + (if (dx < 0) 1 else -1) + keys.size) % keys.size])
                             }
@@ -641,9 +665,9 @@ private fun PillBody(
                             // once no second one follows quickly: a quick run of taps is a knock, so the music card (or
                             // anything else) doesn't pop up in the middle of it.
                             onTap()
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val knocking = now - tapClock[0] < 350
-                            tapClock[0] = now
+                            val at = android.os.SystemClock.uptimeMillis()
+                            val knocking = at - tapClock[0] < 350
+                            tapClock[0] = at
                             pendingTap[0]?.cancel()
                             pendingTap[0] = null
                             if (knocking) return@detectTapGestures
@@ -655,10 +679,11 @@ private fun PillBody(
                                 mode == Mode.ASK -> onAskClose()
                                 mode == Mode.AGENT -> onAgentTap()
                                 mode == Mode.AGENT_RESULT -> onAgentResultTap()
-                                mode == Mode.AGENT_CONFIRM || mode == Mode.AGENT_PANEL || mode == Mode.UNLOCK || mode == Mode.FACE -> Unit
-                                mode == Mode.CALL || mode == Mode.ACTIVITY || mode == Mode.PROGRESS -> act?.let(onActivityTap)
+                                mode == Mode.LIVE_CARD -> cards.closeLive()
+                                mode == Mode.REPLY || mode == Mode.CONFIRM || mode == Mode.AGENT_CONFIRM || mode == Mode.AGENT_PANEL || mode == Mode.UNLOCK || mode == Mode.FACE -> Unit
+                                mode == Mode.CALL || mode == Mode.ACTIVITY || mode == Mode.PROGRESS -> actNow?.let(onActivityTap)
                                 mode == Mode.CHARGE_LIVE -> Unit
-                                mode == Mode.PEEK -> state.peek?.let(onPeekTap)
+                                mode == Mode.PEEK -> now.peek?.let(onPeekTap)
                                 // The tab is always in the notch, so a stray tap mustn't open anything; hold talks.
                                 mode == Mode.EMPTY && state.notch -> Unit
                                 mode == Mode.EMPTY || mode == Mode.AI -> onAssistant()
@@ -666,7 +691,15 @@ private fun PillBody(
                             }
                             }
                         },
-                        onLongPress = { onAssistant() },
+                        // Hold a message to answer it; hold anything else to talk to Prism.
+                        onLongPress = {
+                            val peek = now.peek
+                            when {
+                                mode == Mode.PEEK && now.canReply && peek?.reply != null -> cards.reply(peek)
+                                mode == Mode.REPLY || mode == Mode.CONFIRM -> Unit
+                                else -> onAssistant()
+                            }
+                        },
                     )
                 },
             contentAlignment = Alignment.Center,
@@ -689,7 +722,7 @@ private fun PillBody(
                 ) {
                     when (m) {
                         Mode.EMPTY -> Box(Modifier.fillMaxSize())
-                        Mode.MEDIA, Mode.EXPANDED -> state.media?.let { MusicMorph(it, open, sizeOf(Mode.MEDIA), cam, tint) }
+                        Mode.MEDIA, Mode.EXPANDED -> state.media?.let { MusicMorph(it, open, sizeOf(Mode.MEDIA), cam, tint, cards) }
                         Mode.CHARGING -> ChargeMoment(state.battery)
                         Mode.EVENT -> state.event?.let { EventRow(it) }
                         Mode.CALL -> act?.let { if (state.notch) CallSplit(it, state.cutWidthDp.dp) else CallRow(it) }
@@ -705,6 +738,9 @@ private fun PillBody(
                         Mode.FACE -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { FaceScanGlyph(state.face) }
                         Mode.PEEK -> state.peek?.let { if (state.notch) PeekCard(it) else PeekRow(it) }
                         Mode.ASK -> state.ask?.let { AskCard(it) }
+                        Mode.LIVE_CARD -> act?.let { LiveCard(it, state.call, cards) }
+                        Mode.REPLY -> state.reply?.let { ReplyCard(it, cards) }
+                        Mode.CONFIRM -> state.confirm?.let { ConfirmCard(it, cards) }
                     }
                 }
             }
@@ -712,7 +748,12 @@ private fun PillBody(
     }
 }
 
-private enum class Mode { EMPTY, MEDIA, CHARGING, CHARGE_LIVE, EVENT, CALL, ACTIVITY, PROGRESS, EXPANDED, AI, PEEK, AGENT, AGENT_CONFIRM, AGENT_RESULT, AGENT_PANEL, UNLOCK, FACE, ASK }
+private enum class Mode { EMPTY, MEDIA, CHARGING, CHARGE_LIVE, EVENT, CALL, ACTIVITY, PROGRESS, EXPANDED, AI, PEEK, AGENT, AGENT_CONFIRM, AGENT_RESULT, AGENT_PANEL, UNLOCK, FACE, ASK, LIVE_CARD, REPLY, CONFIRM }
+
+/** The looks that are open cards: big corners, a shadow, no bubbles beside them. */
+private val CARDS = setOf(Mode.EXPANDED, Mode.AGENT_CONFIRM, Mode.AGENT_PANEL, Mode.AGENT_RESULT, Mode.ASK, Mode.LIVE_CARD, Mode.REPLY, Mode.CONFIRM)
+
+private val DOT_ROOM = 20.dp
 
 /** The agent's finished answer, big enough to read: stays 15 s, tap outside to close, tap it to open the chat. */
 @Composable
@@ -931,7 +972,7 @@ private fun AgentResultRow(a: Agent.State) {
  * The island is black in every look and theme, so its colours are fixed rather than taken from the
  * app palette (which turns black-on-white in the Nothing light theme). Nothing: white + one red.
  */
-private object Ink {
+internal object Ink {
     private val n get() = Appearance.nothing
     val good get() = if (n) Color.White else Color(0xFF30D158)
     val warm get() = if (n) NothingPalette.Red else Color(0xFFFF8A3D)
@@ -1120,6 +1161,10 @@ private fun EventRow(e: IslandEvent) {
         IslandEvent.Kind.BATTERY_LOW -> Icons.Rounded.BatteryAlert to Ink.bad
         IslandEvent.Kind.WIFI -> Icons.Rounded.Wifi to Ink.cyan
         IslandEvent.Kind.BLUETOOTH -> Icons.Rounded.Bluetooth to Ink.blue
+        IslandEvent.Kind.SILENT -> Icons.Rounded.NotificationsOff to Ink.bad
+        IslandEvent.Kind.VIBRATE -> Icons.Rounded.Vibration to Ink.warm
+        IslandEvent.Kind.RING -> Icons.Rounded.Notifications to Color.White
+        IslandEvent.Kind.DND -> Icons.Rounded.DoNotDisturbOn to Ink.blue
     }
     Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
@@ -1141,7 +1186,8 @@ private fun CallRow(a: LiveActivity) {
 @Composable
 private fun ActivityRow(a: LiveActivity) {
     Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(if (a.kind == LiveActivity.Kind.NAVIGATION) Icons.Rounded.Navigation else Icons.Rounded.HourglassBottom, null, tint = Ink.warm, modifier = Modifier.size(16.dp))
+        if (a.kind == LiveActivity.Kind.NAVIGATION) TurnArrow(a, 20.dp)
+        else Icon(Icons.Rounded.HourglassBottom, null, tint = Ink.warm, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(8.dp))
         if (a.kind == LiveActivity.Kind.TIMER && a.countDown && a.chronometerBase > 0) {
             // A countdown drains its dots: the time left against how long it had when the island first saw it.
@@ -1157,7 +1203,7 @@ private fun ActivityRow(a: LiveActivity) {
 }
 
 @Composable
-private fun Elapsed(sinceWallMs: Long) {
+internal fun Elapsed(sinceWallMs: Long) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val s = ((now - sinceWallMs) / 1000).coerceAtLeast(0)
@@ -1165,12 +1211,12 @@ private fun Elapsed(sinceWallMs: Long) {
 }
 
 @Composable
-private fun Chrono(baseWallMs: Long, countDown: Boolean) {
+internal fun Chrono(baseWallMs: Long, countDown: Boolean, style: TextStyle = PrismTypography.labelMedium) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val s = (if (countDown) (baseWallMs - now) else (now - baseWallMs)) / 1000
     val a = s.coerceAtLeast(0)
-    Text(if (a >= 3600) "%d:%02d:%02d".format(a / 3600, (a % 3600) / 60, a % 60) else "%d:%02d".format(a / 60, a % 60), style = PrismTypography.labelMedium, color = Ink.warm)
+    Text(if (a >= 3600) "%d:%02d:%02d".format(a / 3600, (a % 3600) / 60, a % 60) else "%d:%02d".format(a / 60, a % 60), style = style, color = Ink.warm, maxLines = 1)
 }
 
 /**
@@ -1180,7 +1226,7 @@ private fun Chrono(baseWallMs: Long, countDown: Boolean) {
  * progress rise in as the card opens. Laid out at the open card's size; the island's shape shows what fits.
  */
 @Composable
-private fun MusicMorph(np: NowPlaying, open: Float, small: DpSize, cam: androidx.compose.ui.unit.Dp, tint: Color?) {
+private fun MusicMorph(np: NowPlaying, open: Float, small: DpSize, cam: androidx.compose.ui.unit.Dp, tint: Color?, cards: IslandCardActions) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val o = open.coerceIn(0f, 1f)
         val left = (maxWidth - small.width) / 2
@@ -1192,7 +1238,7 @@ private fun MusicMorph(np: NowPlaying, open: Float, small: DpSize, cam: androidx
         )
         AudioBars(np.isPlaying, color = if (Appearance.nothing) Ink.cyan else tint ?: Ink.cyan, modifier = Modifier.offset(left + small.width - 30.dp, (small.height - 16.dp) / 2))
         val reveal = ((open - 0.3f) / 0.5f).coerceIn(0f, 1f)
-        if (reveal > 0f) MusicCard(np, reveal, tint, Modifier.padding(top = cam))
+        if (reveal > 0f) MusicCard(np, reveal, tint, cards, Modifier.padding(top = cam))
     }
 }
 
@@ -1216,7 +1262,7 @@ private object MusicSwipe {
 /** The open card's words, buttons and progress (the cover is MusicMorph's), coming in with [reveal]. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MusicCard(np: NowPlaying, reveal: Float, tint: Color?, modifier: Modifier) {
+private fun MusicCard(np: NowPlaying, reveal: Float, tint: Color?, cards: IslandCardActions, modifier: Modifier) {
     var tick by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(np.isPlaying) { while (true) { delay(500); tick = SystemClock.elapsedRealtime() } }
     val pos = np.livePosition(tick)
@@ -1307,6 +1353,8 @@ private fun MusicCard(np: NowPlaying, reveal: Float, tint: Color?, modifier: Mod
             }
             Spacer(Modifier.width(8.dp))
             Text("-" + fmt((np.durationMs - shownPos).coerceAtLeast(0)), style = times, color = Ink.tertiary)
+            Spacer(Modifier.width(4.dp))
+            OutputKey(np, cards)
         }
     }
 }
@@ -1362,7 +1410,7 @@ private fun lensFallback(art: Bitmap?): Bitmap {
 
 /** Progress as a row of dots, Nothing's Glyph way: lit up to [fraction]; with no fraction, a light runs along it. */
 @Composable
-private fun DotBar(fraction: Float?, color: Color, modifier: Modifier = Modifier) {
+internal fun DotBar(fraction: Float?, color: Color, modifier: Modifier = Modifier) {
     val sweep = if (fraction == null) {
         rememberInfiniteTransition(label = "dots").animateFloat(
             0f, 1f, infiniteRepeatable(tween(1_100, easing = LinearEasing)), label = "sweep",
@@ -1422,11 +1470,18 @@ private fun CallSplit(a: LiveActivity, gap: androidx.compose.ui.unit.Dp) = Split
     right = { Elapsed(a.whenMs) },
 )
 
+/** Beside the camera there's room for one thing: on a route, how far the next turn is. */
+private fun navOrTitle(a: LiveActivity): String {
+    val nav = if (a.kind == LiveActivity.Kind.NAVIGATION) NavInfo.parse(a.title, a.text, a.subText).distance else ""
+    return nav.ifBlank { a.title.ifBlank { a.text } }
+}
+
 @Composable
 private fun ActivitySplit(a: LiveActivity, gap: androidx.compose.ui.unit.Dp) = SplitRow(
     gap,
     left = {
-        Icon(if (a.kind == LiveActivity.Kind.NAVIGATION) Icons.Rounded.Navigation else Icons.Rounded.HourglassBottom, null, tint = Ink.warm, modifier = Modifier.size(13.dp))
+        if (a.kind == LiveActivity.Kind.NAVIGATION) TurnArrow(a, 18.dp)
+        else Icon(Icons.Rounded.HourglassBottom, null, tint = Ink.warm, modifier = Modifier.size(13.dp))
         if (a.kind == LiveActivity.Kind.TIMER && a.countDown && a.chronometerBase > 0) {
             Spacer(Modifier.width(4.dp))
             val total = remember(a.key) { (a.chronometerBase - System.currentTimeMillis()).coerceAtLeast(1_000L) }
@@ -1437,7 +1492,7 @@ private fun ActivitySplit(a: LiveActivity, gap: androidx.compose.ui.unit.Dp) = S
     },
     right = {
         if (a.chronometerBase > 0) MiniChrono(a.chronometerBase, a.countDown)
-        else Text(a.title.ifBlank { a.text }, style = PrismTypography.labelSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else Text(navOrTitle(a), style = PrismTypography.labelSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
     },
 )
 

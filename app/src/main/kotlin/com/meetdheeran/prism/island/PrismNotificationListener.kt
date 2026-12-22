@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  *  - the ordinary notifications currently in the shade (icon, app, title, text), in memory only,
  *    for the always-on display's icon row and the island's notification peek.
  * Nothing is written to disk and nothing is forwarded to any server.
- * The user did not select notification summaries or auto-replies; do not add them here.
+ * The user did not select notification summaries or auto-replies; do not add them here. Replying is always the
+ * user's own act: they hold a peek and pick or speak the words (see [Reply]).
  */
 class PrismNotificationListener : NotificationListenerService() {
 
@@ -57,6 +58,7 @@ class PrismNotificationListener : NotificationListenerService() {
             postedAt = sbn.postTime,
             contentIntent = n.contentIntent,
             largeIcon = runCatching { n.getLargeIcon()?.loadDrawable(this)?.toBitmap(96, 96) }.getOrNull(),
+            reply = replyTo(sbn),
         )
         val isUpdate = shade.containsKey(sbn.key)
         shade[sbn.key] = item
@@ -64,6 +66,16 @@ class PrismNotificationListener : NotificationListenerService() {
         // Only genuinely new notifications peek; progress updates to an existing one stay quiet.
         if (fresh && !isUpdate && n.flags and Notification.FLAG_ONLY_ALERT_ONCE == 0) _peek.tryEmit(item)
     }
+
+    /** The notification's reply button, if it takes typed text, with the app's and Android's suggested answers. */
+    private fun replyTo(sbn: StatusBarNotification): ReplyTo? = runCatching {
+        val action = sbn.notification.actions.orEmpty().filter { a -> a.actionIntent != null && a.remoteInputs.orEmpty().any { it.allowFreeFormInput } }
+            .let { all -> all.firstOrNull { it.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY } ?: all.firstOrNull() } ?: return null
+        val own = action.remoteInputs.flatMap { it.choices.orEmpty().toList() }
+        val ranking = Ranking()
+        val smart = if (currentRanking?.getRanking(sbn.key, ranking) == true) ranking.smartReplies else emptyList()
+        ReplyTo(action.actionIntent, action.remoteInputs, (own + smart).map { it.toString() })
+    }.getOrNull()
 
     private fun observe(sbn: StatusBarNotification) {
         val n = sbn.notification ?: return
@@ -80,7 +92,10 @@ class PrismNotificationListener : NotificationListenerService() {
         val category = n.category
         val ongoing = sbn.isOngoing
         val isCall = category == Notification.CATEGORY_CALL
-        val isTimer = n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) || category == Notification.CATEGORY_ALARM
+        val runs = n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+        // A paused timer stops its clock; it stays on the island, or there would be nowhere to resume it.
+        val paused = !runs && ongoing && live[sbn.key]?.kind == LiveActivity.Kind.TIMER
+        val isTimer = runs || paused || category == Notification.CATEGORY_ALARM
         val isNav = category == Notification.CATEGORY_NAVIGATION
         // Downloads, uploads, installs: anything still showing a progress bar (a spinner only if it's ongoing).
         val max = n.extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
@@ -90,6 +105,7 @@ class PrismNotificationListener : NotificationListenerService() {
         if ((ongoing && (isCall || isTimer || isNav)) || isProgress) {
             val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            val callIntents = if (isCall) listOf("Answer" to "android.answerIntent", "Hang up" to "android.hangUpIntent", "Decline" to "android.declineIntent") else emptyList()
             live[sbn.key] = LiveActivity(
                 key = sbn.key,
                 packageName = sbn.packageName,
@@ -97,12 +113,20 @@ class PrismNotificationListener : NotificationListenerService() {
                 title = title,
                 text = text,
                 whenMs = n.`when`,
-                chronometerBase = if (isTimer) n.`when` else 0L,
+                chronometerBase = if (isTimer && !paused) n.`when` else 0L,
                 countDown = n.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false),
                 contentIntent = n.contentIntent,
                 progress = done,
                 progressMax = max,
                 indeterminate = indeterminate,
+                subText = n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty(),
+                // Android 12's call style names its buttons in the extras, whatever the language; then the ordinary ones.
+                actions = callIntents.mapNotNull { (label, extra) ->
+                    @Suppress("DEPRECATION") n.extras.getParcelable<android.app.PendingIntent>(extra)?.let { NoteAction(label, it) }
+                } + n.actions.orEmpty().filter { it.actionIntent != null && it.remoteInputs.isNullOrEmpty() && !it.title.isNullOrBlank() }
+                    .map { NoteAction(it.title.toString(), it.actionIntent) },
+                // The turn arrow, or the caller's photo.
+                picture = if (isNav || isCall) runCatching { n.getLargeIcon()?.loadDrawable(this)?.toBitmap(96, 96) }.getOrNull() else null,
             )
             _activities.value = live.values.toList()
         } else if (live.remove(sbn.key) != null) {
@@ -142,6 +166,11 @@ data class LiveActivity(
     val progress: Int = 0,
     val progressMax: Int = 0,
     val indeterminate: Boolean = false,
+    val subText: String = "",
+    /** The notification's own buttons. */
+    val actions: List<NoteAction> = emptyList(),
+    /** Navigation: the turn arrow. A call: the caller's photo. */
+    val picture: Bitmap? = null,
 ) {
     enum class Kind { CALL, TIMER, NAVIGATION, PROGRESS }
 
@@ -161,4 +190,6 @@ data class ShadeItem(
     val contentIntent: android.app.PendingIntent?,
     /** The sender's photo (a chat app's contact picture), when the notification has one. */
     val largeIcon: Bitmap? = null,
+    /** Set when the app lets you answer from the notification. */
+    val reply: ReplyTo? = null,
 )

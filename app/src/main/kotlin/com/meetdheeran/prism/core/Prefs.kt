@@ -120,6 +120,12 @@ data class Settings(
     /** Hold the island and ask: the answer shows (and is spoken) right there; off, holding opens the assistant. */
     val islandAskInPlace: Boolean = true,
     val islandShowNotifications: Boolean = true,
+    /** Hold a message sliding out of the island to answer it there. */
+    val islandReply: Boolean = true,
+    /** Dots on the island while an app uses the camera or mic, or "Hey Prism" listens. */
+    val islandDots: Boolean = true,
+    /** Pops for Silent, Vibrate, Ring and Do Not Disturb. */
+    val islandModePops: Boolean = true,
     /** Always-on display shown whenever the screen turns off. */
     val aodEnabled: Boolean = false,
     val aodPocketOff: Boolean = true,
@@ -194,6 +200,9 @@ class Prefs(private val ctx: Context) {
         val islandShowAssistant = booleanPreferencesKey("island_assistant")
         val islandAskInPlace = booleanPreferencesKey("island_ask_in_place")
         val islandShowNotifications = booleanPreferencesKey("island_notifications")
+        val islandReply = booleanPreferencesKey("island_reply")
+        val islandDots = booleanPreferencesKey("island_dots")
+        val islandModePops = booleanPreferencesKey("island_mode_pops")
         val aodEnabled = booleanPreferencesKey("aod_enabled")
         val aodPocketOff = booleanPreferencesKey("aod_pocket_off")
         val aodNightOff = booleanPreferencesKey("aod_night_off")
@@ -258,6 +267,9 @@ class Prefs(private val ctx: Context) {
         islandShowAssistant = this[K.islandShowAssistant] ?: true,
         islandAskInPlace = this[K.islandAskInPlace] ?: true,
         islandShowNotifications = this[K.islandShowNotifications] ?: true,
+        islandReply = this[K.islandReply] ?: true,
+        islandDots = this[K.islandDots] ?: true,
+        islandModePops = this[K.islandModePops] ?: true,
         aodEnabled = this[K.aodEnabled] ?: false,
         aodPocketOff = this[K.aodPocketOff] ?: true,
         aodNightOff = this[K.aodNightOff] ?: true,
@@ -328,6 +340,9 @@ class Prefs(private val ctx: Context) {
             p[K.islandShowAssistant] = s.islandShowAssistant
             p[K.islandAskInPlace] = s.islandAskInPlace
             p[K.islandShowNotifications] = s.islandShowNotifications
+            p[K.islandReply] = s.islandReply
+            p[K.islandDots] = s.islandDots
+            p[K.islandModePops] = s.islandModePops
             p[K.aodEnabled] = s.aodEnabled
             p[K.aodPocketOff] = s.aodPocketOff
             p[K.aodNightOff] = s.aodNightOff

@@ -142,7 +142,7 @@
         </service>
 
         <!-- Notification access (user-granted) exists only to unlock MediaSessionManager for the
-             island's music pill and to surface ongoing call/timer activities. No summaries, no replies. -->
+             island's music pill, to surface ongoing call/timer activities, and to let the user answer a message by hand from its peek. No summaries, no automatic replies. -->
         <service
             android:name=".island.PrismNotificationListener"
             android:exported="true"

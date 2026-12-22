@@ -151,12 +151,12 @@ class AssistantEngine(private val graph: AppGraph) : Assistant {
     /**
      * The island's one-shot path for an on-device command: the reply to show, or null when
      * [text] is not one (or names someone/something the phone doesn't know) and the model should
-     * answer. There is nowhere to confirm in the island, so a text opens as a draft there.
+     * answer. [confirm] asks before anything is sent; without it a text opens as a draft.
      */
-    suspend fun offlineQuick(text: String): OfflineRunner.Outcome.Handled? = withContext(Dispatchers.IO) {
-        offline.followUp(text, confirm = null)?.let { return@withContext it as? OfflineRunner.Outcome.Handled }
+    suspend fun offlineQuick(text: String, confirm: (suspend (String) -> Boolean)? = null): OfflineRunner.Outcome.Handled? = withContext(Dispatchers.IO) {
+        offline.followUp(text, confirm)?.let { return@withContext it as? OfflineRunner.Outcome.Handled }
         val cmd = OfflineCommands.parse(text) ?: return@withContext null
-        offline.run(cmd, canPass = isConfigured() && Net.isOnline(graph.app), confirm = null) as? OfflineRunner.Outcome.Handled
+        offline.run(cmd, canPass = isConfigured() && Net.isOnline(graph.app), confirm = confirm) as? OfflineRunner.Outcome.Handled
     }
 
     /** Carries on retrying texts that are waiting for mobile signal (called when the app starts). */

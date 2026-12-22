@@ -26,13 +26,17 @@ A free, Siri-style assistant that gives you control of your phone and a new way 
   - Music, calls, timers, downloads and charging can be live at once: swipe sideways to switch, pull down to open the app
   - Tap during music for a wide music card
   - Hold to ask a question; the short answer shows right in the island
+  - Tap a call for Mute, Speaker and Hang up; a timer for its Pause / +1 min buttons; a route for the next turn and arrival time
+  - Hold a message as it slides out to answer it: quick replies, or say it and check it before it goes
+  - "Send this to Mom?" is asked right in the island, with the message shown
+  - Dots while an app uses the camera or mic, pops for Silent / Vibrate / Do Not Disturb, and an output switch on the music card
   - Shows Morse's face check
 - **Always-on display** with album art and charging dots
 - **Control center** over any app, with an OpenGL refraction backdrop
 - Editable **memory** and history, all on the phone
 - Optional **Shizuku** for the switches Android reserves for the system
 
-Build: `.\gradlew.bat assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`. After a reboot run `tools\shizuku-start.ps1` with the phone plugged in.
+Build: `.\gradlew.bat assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`. After a reboot run `tools\shizuku-start.ps1` with the phone plugged in. `tools\keep-awake.ps1` keeps the laptop and a plugged-in phone awake until you press Ctrl+C.
 
 ## Screenshots
 

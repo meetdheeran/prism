@@ -341,6 +341,12 @@ fun SettingsScreen(nav: NavController) {
             GlassDivider()
             SwitchRow("Notification peek", "New notifications slide out of the island for a moment", settings.islandShowNotifications, enabled = settings.islandEnabled) { on -> update { it.copy(islandShowNotifications = on) } }
             GlassDivider()
+            SwitchRow("Reply from the island", "Hold a message as it slides out: pick a quick reply or say one, and check it before it's sent", settings.islandReply, enabled = settings.islandEnabled && settings.islandShowNotifications) { on -> update { it.copy(islandReply = on) } }
+            GlassDivider()
+            SwitchRow("Camera and mic dots", "Green while an app uses the camera, orange for the microphone, dim while \"Hey Prism\" listens", settings.islandDots, enabled = settings.islandEnabled) { on -> update { it.copy(islandDots = on) } }
+            GlassDivider()
+            SwitchRow("Silent and Do Not Disturb", "A quick pop when the phone's sound mode changes", settings.islandModePops, enabled = settings.islandEnabled) { on -> update { it.copy(islandModePops = on) } }
+            GlassDivider()
             SwitchRow("Music", checked = settings.islandShowMedia, enabled = settings.islandEnabled) { on -> update { it.copy(islandShowMedia = on) } }
             GlassDivider()
             SwitchRow("Charging", checked = settings.islandShowCharging, enabled = settings.islandEnabled) { on -> update { it.copy(islandShowCharging = on) } }
